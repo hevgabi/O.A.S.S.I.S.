@@ -4,7 +4,6 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:oassis_app/app_routes.dart';
 import 'package:oassis_app/main.dart';
 import 'package:oassis_app/models/app_user.dart';
-import 'package:oassis_app/models/knowledge_entry.dart';
 import 'package:oassis_app/models/response_feedback.dart';
 import 'package:oassis_app/services/auth_service.dart';
 import 'package:oassis_app/services/chat_service.dart';
@@ -164,6 +163,7 @@ void main() {
 
     await tester.enterText(find.byType(TextField).at(0), 'student@mail.com');
     await tester.enterText(find.byType(TextField).at(1), '123');
+    await tester.ensureVisible(find.text('Sign in'));
     await tester.tap(find.text('Sign in'));
     await tester.pumpAndSettle();
 
@@ -171,6 +171,15 @@ void main() {
     expect(find.text('OASSIS'), findsWidgets);
     expect(find.byType(TextField), findsOneWidget);
     expect(find.text('Send'), findsOneWidget);
+
+    await tester.enterText(find.byType(TextField), 'noreply question');
+    await tester.tap(find.text('Send'));
+    await tester.pumpAndSettle();
+    expect(find.text('Ask OASSIS again'), findsOneWidget);
+    await tester.tap(find.text('Ask OASSIS again'));
+    await tester.pumpAndSettle();
+    expect(find.text('Ask OASSIS again'), findsNothing);
+    await tester.pump(const Duration(seconds: 5));
 
     Navigator.of(
       tester.element(find.text('Student')),
@@ -194,6 +203,7 @@ void main() {
 
     await tester.enterText(find.byType(TextField).at(0), 'admin@mail.com');
     await tester.enterText(find.byType(TextField).at(1), '123');
+    await tester.ensureVisible(find.text('Sign in'));
     await tester.tap(find.text('Sign in'));
     await tester.pumpAndSettle();
 
@@ -223,11 +233,16 @@ void main() {
   testWidgets('Admin can create, edit, publish, and delete an entry', (
     WidgetTester tester,
   ) async {
+    // Tall enough for the full-screen editor without scrolling.
+    tester.view.physicalSize = const Size(800, 1400);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
     AuthService.instance.signOut();
     await _pumpPastSplash(tester);
 
     await tester.enterText(find.byType(TextField).at(0), 'admin@mail.com');
     await tester.enterText(find.byType(TextField).at(1), '123');
+    await tester.ensureVisible(find.text('Sign in'));
     await tester.tap(find.text('Sign in'));
     await tester.pumpAndSettle();
 
@@ -245,18 +260,25 @@ void main() {
     expect(find.text('Test entry'), findsOneWidget);
     expect(find.text('Draft'), findsWidgets);
 
-    await tester.ensureVisible(find.text('Edit').last);
+    final testEntryEdit = find.descendant(
+      of: find.ancestor(
+        of: find.text('Test entry'),
+        matching: find.byType(Card),
+      ),
+      matching: find.text('Edit'),
+    );
+    await tester.ensureVisible(testEntryEdit);
     await tester.pumpAndSettle();
-    await tester.tap(find.text('Edit').last);
+    await tester.tap(testEntryEdit);
     await tester.pumpAndSettle();
     await tester.enterText(find.byType(TextFormField).at(0), 'Revised entry');
-    await tester.tap(
-      find.byType(DropdownButtonFormField<KnowledgeEntryStatus>),
-    );
-    await tester.pumpAndSettle();
-    await tester.tap(find.text('Published').last);
+    final publishedChip = find.widgetWithText(ChoiceChip, 'Published');
+    await tester.tap(publishedChip);
     await tester.pumpAndSettle();
     await tester.tap(find.text('Save'));
+    await tester.pumpAndSettle();
+    expect(find.text('Publish this entry?'), findsOneWidget);
+    await tester.tap(find.text('Publish'));
     await tester.pumpAndSettle();
     expect(find.text('Revised entry'), findsOneWidget);
 
@@ -290,6 +312,20 @@ void main() {
     );
     expect(find.text('Edit'), findsNothing);
     expect(find.text('Delete'), findsNothing);
+
+    await tester.tap(find.text('Answer it').first);
+    await tester.pumpAndSettle();
+    expect(find.text('New entry'), findsOneWidget);
+    expect(
+      find.widgetWithText(
+        TextFormField,
+        'Can I enroll if my Form 137 is still being processed?',
+      ),
+      findsOneWidget,
+    );
+    await tester.tap(find.byTooltip('Close'));
+    await tester.pumpAndSettle();
+    expect(find.text('New entry'), findsNothing);
 
     await tester.tap(find.text('Logs').last);
     await tester.pumpAndSettle();

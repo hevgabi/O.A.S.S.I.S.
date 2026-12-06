@@ -1,10 +1,12 @@
 import 'package:flutter/material.dart';
+import '../../theme/app_colors.dart';
 
 import '../../app_routes.dart';
 import '../../models/knowledge_entry.dart';
 import '../../services/auth_service.dart';
 import '../../services/knowledge_base_service.dart';
 import 'interaction_logs_screen.dart';
+import 'knowledge_entry_editor.dart';
 import 'unanswered_inquiries_screen.dart';
 
 class KnowledgeBaseScreen extends StatefulWidget {
@@ -17,9 +19,10 @@ class KnowledgeBaseScreen extends StatefulWidget {
 class _KnowledgeBaseScreenState extends State<KnowledgeBaseScreen> {
   final KnowledgeBaseService _service = KnowledgeBaseService.instance;
   late Future<List<KnowledgeEntry>> _entriesFuture;
+  final TextEditingController _search = TextEditingController();
+  KnowledgeEntryStatus? _filter;
 
-  static const Color _ink = Color(0xFF17333D);
-  static const Color _teal = Color(0xFF176B67);
+  static const Color _ink = AppColors.ink;
 
   @override
   void initState() {
@@ -27,31 +30,40 @@ class _KnowledgeBaseScreenState extends State<KnowledgeBaseScreen> {
     _loadEntries();
   }
 
+  @override
+  void dispose() {
+    _search.dispose();
+    super.dispose();
+  }
+
   void _loadEntries() {
     _entriesFuture = _service.getEntries();
   }
 
   Future<void> _showEntryForm({KnowledgeEntry? entry}) async {
-    final result = await showDialog<(String, String, KnowledgeEntryStatus)>(
-      context: context,
-      builder: (_) => _KnowledgeEntryFormDialog(entry: entry),
-    );
+    final result = await KnowledgeEntryEditor.open(context, entry: entry);
 
     if (result == null || !mounted) return;
 
     try {
       if (entry == null) {
         await _service.addEntry(
-          title: result.$1,
-          content: result.$2,
-          status: result.$3,
+          title: result.title,
+          content: result.content,
+          status: result.status,
+          category: result.category,
+          office: result.office,
+          validUntil: result.validUntil,
         );
       } else {
         await _service.updateEntry(
           entry.id,
-          title: result.$1,
-          content: result.$2,
-          status: result.$3,
+          title: result.title,
+          content: result.content,
+          status: result.status,
+          category: result.category,
+          office: result.office,
+          validUntil: result.validUntil,
         );
       }
       if (!mounted) return;
@@ -96,12 +108,6 @@ class _KnowledgeBaseScreenState extends State<KnowledgeBaseScreen> {
     ).showSnackBar(SnackBar(content: Text('$action: $error')));
   }
 
-  static String _statusLabel(KnowledgeEntryStatus status) => switch (status) {
-    KnowledgeEntryStatus.draft => 'Draft',
-    KnowledgeEntryStatus.pendingApproval => 'Pending approval',
-    KnowledgeEntryStatus.published => 'Published',
-  };
-
   static String _formatDate(DateTime date) {
     final local = date.toLocal();
     return '${local.month}/${local.day}/${local.year} · '
@@ -131,7 +137,7 @@ class _KnowledgeBaseScreenState extends State<KnowledgeBaseScreen> {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      backgroundColor: const Color(0xFFFDFEFE),
+      backgroundColor: AppColors.background,
       appBar: AppBar(
         title: const Text('Knowledge Base'),
         titleTextStyle: const TextStyle(
@@ -139,7 +145,7 @@ class _KnowledgeBaseScreenState extends State<KnowledgeBaseScreen> {
           fontSize: 20,
           fontWeight: FontWeight.w700,
         ),
-        backgroundColor: const Color(0xFFFDFEFE),
+        backgroundColor: AppColors.background,
         elevation: 0,
         actions: [
           TextButton.icon(
@@ -150,54 +156,88 @@ class _KnowledgeBaseScreenState extends State<KnowledgeBaseScreen> {
           ),
         ],
       ),
-      body: ListView(
-        padding: const EdgeInsets.fromLTRB(20, 8, 20, 20),
-        children: [
-          const Text(
-            'Only published entries are available to OASSIS retrieval.',
-            style: TextStyle(color: Color(0xFF64747A), fontSize: 14),
-          ),
-          const SizedBox(height: 14),
-          OutlinedButton.icon(
-            onPressed: () => _showEntryForm(),
-            icon: const Icon(Icons.add),
-            label: const Text('Add entry'),
-            style: OutlinedButton.styleFrom(
-              foregroundColor: _ink,
-              minimumSize: const Size.fromHeight(48),
-            ),
-          ),
-          const SizedBox(height: 12),
-          _sampleNotice(),
-          const SizedBox(height: 12),
-          FutureBuilder<List<KnowledgeEntry>>(
-            future: _entriesFuture,
-            builder: (context, snapshot) {
-              if (snapshot.connectionState == ConnectionState.waiting) {
-                return const Padding(
+      body: FutureBuilder<List<KnowledgeEntry>>(
+        future: _entriesFuture,
+        builder: (context, snapshot) {
+          final entries = snapshot.data ?? const <KnowledgeEntry>[];
+          final query = _search.text.trim().toLowerCase();
+          final shown = entries
+              .where(
+                (e) =>
+                    (_filter == null || e.status == _filter) &&
+                    (query.isEmpty ||
+                        e.title.toLowerCase().contains(query) ||
+                        e.content.toLowerCase().contains(query) ||
+                        (e.office?.toLowerCase().contains(query) ?? false)),
+              )
+              .toList();
+          return ListView(
+            padding: const EdgeInsets.fromLTRB(20, 8, 20, 20),
+            children: [
+              const Text(
+                'OASSIS answers only from Published entries.',
+                style: TextStyle(color: AppColors.inkMuted, fontSize: 14),
+              ),
+              const SizedBox(height: 14),
+              ElevatedButton.icon(
+                onPressed: () => _showEntryForm(),
+                icon: const Icon(Icons.add),
+                label: const Text('Add entry'),
+              ),
+              const SizedBox(height: 16),
+              TextField(
+                controller: _search,
+                onChanged: (_) => setState(() {}),
+                decoration: InputDecoration(
+                  hintText: 'Search entries',
+                  prefixIcon: const Icon(Icons.search),
+                  suffixIcon: query.isEmpty
+                      ? null
+                      : IconButton(
+                          tooltip: 'Clear search',
+                          icon: const Icon(Icons.clear),
+                          onPressed: () => setState(_search.clear),
+                        ),
+                ),
+              ),
+              const SizedBox(height: 10),
+              SingleChildScrollView(
+                scrollDirection: Axis.horizontal,
+                child: Row(
+                  children: [
+                    _filterChip('All', null, entries.length),
+                    for (final status in KnowledgeEntryStatus.values)
+                      _filterChip(
+                        _statusName(status),
+                        status,
+                        entries.where((e) => e.status == status).length,
+                      ),
+                  ],
+                ),
+              ),
+              const SizedBox(height: 12),
+              if (snapshot.connectionState == ConnectionState.waiting)
+                const Padding(
                   padding: EdgeInsets.all(32),
                   child: Center(child: CircularProgressIndicator()),
-                );
-              }
-              if (snapshot.hasError) {
-                return _stateMessage(
+                )
+              else if (snapshot.hasError)
+                _stateMessage(
                   'Could not load knowledge entries.',
                   action: TextButton(
                     onPressed: () => setState(_loadEntries),
                     child: const Text('Retry'),
                   ),
-                );
-              }
-              final entries = snapshot.data ?? const <KnowledgeEntry>[];
-              if (entries.isEmpty) {
-                return _stateMessage(
-                  'No entries yet. Add the first one above.',
-                );
-              }
-              return Column(children: entries.map(_buildEntryCard).toList());
-            },
-          ),
-        ],
+                )
+              else if (entries.isEmpty)
+                _stateMessage('No entries yet. Add the first one above.')
+              else if (shown.isEmpty)
+                _stateMessage('No entries match your search or filter.')
+              else
+                ...shown.map(_buildEntryCard),
+            ],
+          );
+        },
       ),
       bottomNavigationBar: NavigationBar(
         selectedIndex: 0,
@@ -225,99 +265,135 @@ class _KnowledgeBaseScreenState extends State<KnowledgeBaseScreen> {
 
   Widget _buildEntryCard(KnowledgeEntry entry) {
     final statusColor = switch (entry.status) {
-      KnowledgeEntryStatus.published => const Color(0xFFE6F3EC),
-      KnowledgeEntryStatus.pendingApproval => const Color(0xFFFFF2D8),
-      KnowledgeEntryStatus.draft => const Color(0xFFEAF0F2),
+      KnowledgeEntryStatus.published => AppColors.waterTint,
+      KnowledgeEntryStatus.pendingApproval => AppColors.sandSoft,
+      KnowledgeEntryStatus.draft => AppColors.neutralTint,
     };
     return Card(
       margin: const EdgeInsets.only(bottom: 12),
       elevation: 0,
       color: Colors.white,
       shape: RoundedRectangleBorder(
-        side: const BorderSide(color: Color(0xFFD8DFDF)),
+        side: const BorderSide(color: AppColors.line),
         borderRadius: BorderRadius.circular(12),
       ),
-      child: Padding(
-        padding: const EdgeInsets.all(15),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text(
-              entry.title,
-              style: const TextStyle(
-                color: _ink,
-                fontSize: 17,
-                fontWeight: FontWeight.w700,
+      clipBehavior: Clip.antiAlias,
+      child: InkWell(
+        onTap: () => _showEntryForm(entry: entry),
+        child: Padding(
+          padding: const EdgeInsets.all(15),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                entry.title,
+                style: const TextStyle(
+                  color: _ink,
+                  fontSize: 17,
+                  fontWeight: FontWeight.w700,
+                ),
               ),
-            ),
-            const SizedBox(height: 6),
-            Text(
-              entry.content,
-              maxLines: 3,
-              overflow: TextOverflow.ellipsis,
-              style: const TextStyle(color: Color(0xFF64747A), fontSize: 13),
-            ),
-            const SizedBox(height: 10),
-            Wrap(
-              spacing: 8,
-              runSpacing: 6,
-              crossAxisAlignment: WrapCrossAlignment.center,
-              children: [
-                Chip(
-                  label: Text(entry.statusLabel),
-                  backgroundColor: statusColor,
-                  visualDensity: VisualDensity.compact,
+              const SizedBox(height: 6),
+              Text(
+                entry.content,
+                maxLines: 3,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(color: AppColors.inkMuted, fontSize: 13),
+              ),
+              if (entry.office != null) ...[
+                const SizedBox(height: 6),
+                Row(
+                  children: [
+                    const Icon(
+                      Icons.place_outlined,
+                      size: 15,
+                      color: AppColors.earth,
+                    ),
+                    const SizedBox(width: 4),
+                    Expanded(
+                      child: Text(
+                        entry.office!,
+                        style: const TextStyle(fontSize: 13),
+                      ),
+                    ),
+                  ],
                 ),
-                Text(
-                  'Updated ${_formatDate(entry.updatedAt)}',
-                  style: const TextStyle(
-                    color: Color(0xFF64747A),
-                    fontSize: 12,
+              ],
+              const SizedBox(height: 10),
+              Wrap(
+                spacing: 8,
+                runSpacing: 6,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                children: [
+                  Chip(
+                    label: Text(entry.statusLabel),
+                    backgroundColor: statusColor,
+                    visualDensity: VisualDensity.compact,
                   ),
-                ),
-              ],
-            ),
-            const Divider(height: 18),
-            Wrap(
-              spacing: 8,
-              children: [
-                TextButton.icon(
-                  onPressed: () => _showEntryForm(entry: entry),
-                  icon: const Icon(Icons.edit_outlined, size: 17),
-                  label: const Text('Edit'),
-                ),
-                TextButton.icon(
-                  onPressed: () => _deleteEntry(entry),
-                  icon: const Icon(Icons.delete_outline, size: 17),
-                  label: const Text('Delete'),
-                ),
-              ],
-            ),
-          ],
+                  Chip(
+                    label: Text(entry.category.label),
+                    backgroundColor: AppColors.white,
+                    side: const BorderSide(color: AppColors.line),
+                    visualDensity: VisualDensity.compact,
+                  ),
+                  if (entry.isExpired)
+                    const Chip(
+                      label: Text('Expired'),
+                      labelStyle: TextStyle(
+                        color: AppColors.error,
+                        fontSize: 12,
+                        fontWeight: FontWeight.w700,
+                      ),
+                      visualDensity: VisualDensity.compact,
+                    ),
+                  Text(
+                    'Updated ${_formatDate(entry.updatedAt)}',
+                    style: const TextStyle(
+                      color: AppColors.inkMuted,
+                      fontSize: 12,
+                    ),
+                  ),
+                ],
+              ),
+              const Divider(height: 18),
+              Wrap(
+                spacing: 8,
+                children: [
+                  TextButton.icon(
+                    onPressed: () => _showEntryForm(entry: entry),
+                    icon: const Icon(Icons.edit_outlined, size: 17),
+                    label: const Text('Edit'),
+                  ),
+                  TextButton.icon(
+                    onPressed: () => _deleteEntry(entry),
+                    icon: const Icon(Icons.delete_outline, size: 17),
+                    label: const Text('Delete'),
+                  ),
+                ],
+              ),
+            ],
+          ),
         ),
       ),
     );
   }
 
-  Widget _sampleNotice() => Container(
-    padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 9),
-    decoration: BoxDecoration(
-      color: const Color(0xFFEAF3F1),
-      borderRadius: BorderRadius.circular(8),
-    ),
-    child: const Row(
-      children: [
-        Icon(Icons.info_outline, size: 16, color: _teal),
-        SizedBox(width: 7),
-        Expanded(
-          child: Text(
-            'Prototype sample data only. This list shows all records in the local in-memory store; backend pagination is not configured.',
-            style: TextStyle(color: _ink, fontSize: 12),
-          ),
+  static String _statusName(KnowledgeEntryStatus status) => switch (status) {
+    KnowledgeEntryStatus.draft => 'Draft',
+    KnowledgeEntryStatus.pendingApproval => 'Pending approval',
+    KnowledgeEntryStatus.published => 'Published',
+  };
+
+  Widget _filterChip(String label, KnowledgeEntryStatus? status, int count) =>
+      Padding(
+        padding: const EdgeInsets.only(right: 8),
+        child: FilterChip(
+          label: Text('$label ($count)'),
+          selected: _filter == status,
+          showCheckmark: false,
+          onSelected: (_) => setState(() => _filter = status),
         ),
-      ],
-    ),
-  );
+      );
 
   Widget _stateMessage(String message, {Widget? action}) => Padding(
     padding: const EdgeInsets.symmetric(vertical: 32),
@@ -327,132 +403,5 @@ class _KnowledgeBaseScreenState extends State<KnowledgeBaseScreen> {
         ?action,
       ],
     ),
-  );
-}
-
-class _KnowledgeEntryFormDialog extends StatefulWidget {
-  const _KnowledgeEntryFormDialog({this.entry});
-
-  final KnowledgeEntry? entry;
-
-  @override
-  State<_KnowledgeEntryFormDialog> createState() =>
-      _KnowledgeEntryFormDialogState();
-}
-
-class _KnowledgeEntryFormDialogState extends State<_KnowledgeEntryFormDialog> {
-  final _formKey = GlobalKey<FormState>();
-  late final TextEditingController _titleController;
-  late final TextEditingController _contentController;
-  late KnowledgeEntryStatus _selectedStatus;
-
-  @override
-  void initState() {
-    super.initState();
-    _titleController = TextEditingController(text: widget.entry?.title ?? '');
-    _contentController = TextEditingController(
-      text: widget.entry?.content ?? '',
-    );
-    _selectedStatus = widget.entry?.status ?? KnowledgeEntryStatus.draft;
-  }
-
-  @override
-  void dispose() {
-    _titleController.dispose();
-    _contentController.dispose();
-    super.dispose();
-  }
-
-  @override
-  Widget build(BuildContext context) => AlertDialog(
-    title: Text(widget.entry == null ? 'Add knowledge entry' : 'Edit entry'),
-    content: SizedBox(
-      width: 440,
-      child: Form(
-        key: _formKey,
-        child: SingleChildScrollView(
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              TextFormField(
-                controller: _titleController,
-                autofocus: true,
-                textCapitalization: TextCapitalization.sentences,
-                decoration: const InputDecoration(
-                  labelText: 'Entry title',
-                  border: OutlineInputBorder(),
-                ),
-                validator: (value) => value == null || value.trim().isEmpty
-                    ? 'Enter a title.'
-                    : null,
-              ),
-              const SizedBox(height: 14),
-              TextFormField(
-                controller: _contentController,
-                minLines: 3,
-                maxLines: 6,
-                textCapitalization: TextCapitalization.sentences,
-                decoration: const InputDecoration(
-                  labelText: 'Official answer or guidance',
-                  alignLabelWithHint: true,
-                  border: OutlineInputBorder(),
-                ),
-                validator: (value) => value == null || value.trim().isEmpty
-                    ? 'Enter the entry content.'
-                    : null,
-              ),
-              const SizedBox(height: 14),
-              DropdownButtonFormField<KnowledgeEntryStatus>(
-                initialValue: _selectedStatus,
-                decoration: const InputDecoration(
-                  labelText: 'Publication status',
-                  border: OutlineInputBorder(),
-                ),
-                items: KnowledgeEntryStatus.values
-                    .map(
-                      (status) => DropdownMenuItem(
-                        value: status,
-                        child: Text(
-                          _KnowledgeBaseScreenState._statusLabel(status),
-                        ),
-                      ),
-                    )
-                    .toList(),
-                onChanged: (status) {
-                  if (status != null) setState(() => _selectedStatus = status);
-                },
-              ),
-              if (widget.entry == null) ...[
-                const SizedBox(height: 8),
-                const Align(
-                  alignment: Alignment.centerLeft,
-                  child: Text(
-                    'New entries start as drafts.',
-                    style: TextStyle(color: Color(0xFF64747A), fontSize: 12),
-                  ),
-                ),
-              ],
-            ],
-          ),
-        ),
-      ),
-    ),
-    actions: [
-      TextButton(
-        onPressed: () => Navigator.pop(context),
-        child: const Text('Cancel'),
-      ),
-      FilledButton(
-        onPressed: () {
-          if (!_formKey.currentState!.validate()) return;
-          Navigator.pop(context, (
-            _titleController.text.trim(),
-            _contentController.text.trim(),
-            _selectedStatus,
-          ));
-        },
-        child: const Text('Save'),
-      ),
-    ],
   );
 }

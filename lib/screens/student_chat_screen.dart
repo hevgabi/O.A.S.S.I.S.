@@ -1,4 +1,6 @@
 import 'package:flutter/material.dart';
+import '../theme/app_colors.dart';
+import '../widgets/oasis_header.dart';
 
 import '../app_routes.dart';
 import '../models/chat_message.dart';
@@ -200,6 +202,9 @@ class _StudentChatScreenState extends State<StudentChatScreen> {
         _isSending = false;
       });
       WidgetsBinding.instance.addPostFrameCallback((_) => _scrollToBottom());
+      if (savedMessages.length == 1) {
+        _showMessage('Message sent, but OASSIS could not reply right now.');
+      }
     } catch (error) {
       if (!mounted) return;
       setState(() {
@@ -343,24 +348,12 @@ class _StudentChatScreenState extends State<StudentChatScreen> {
 
   @override
   Widget build(BuildContext context) => Scaffold(
-    backgroundColor: Colors.white,
+    backgroundColor: AppColors.background,
     body: SafeArea(
       child: Column(
         children: [
           _header(),
-          const Divider(color: Color(0xFFE0E0E0), thickness: 1, height: 1),
-          const Padding(
-            padding: EdgeInsets.fromLTRB(16, 16, 16, 8),
-            child: Align(
-              alignment: Alignment.centerLeft,
-              child: Text(
-                'Student',
-                style: TextStyle(fontSize: 16, fontWeight: FontWeight.w600),
-              ),
-            ),
-          ),
           Expanded(child: _messageList()),
-          const Divider(color: Color(0xFFE0E0E0), thickness: 1, height: 1),
           ChatMessageInput(
             controller: _messageController,
             onSend: _handleSend,
@@ -371,24 +364,67 @@ class _StudentChatScreenState extends State<StudentChatScreen> {
     ),
   );
 
-  Widget _header() => Padding(
-    padding: const EdgeInsets.symmetric(horizontal: 16),
-    child: Row(
-      children: [
-        const Expanded(
-          child: Text(
-            'OASSIS',
-            style: TextStyle(
-              fontSize: 30,
-              fontWeight: FontWeight.w800,
-              letterSpacing: -0.5,
+  Widget _header() => OasisHeader(
+    height: 132,
+    child: Padding(
+      padding: const EdgeInsets.fromLTRB(20, 10, 12, 0),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          const Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  'OASSIS',
+                  style: TextStyle(
+                    fontSize: 30,
+                    fontWeight: FontWeight.w900,
+                    letterSpacing: 0.5,
+                    color: AppColors.waterDeep,
+                  ),
+                ),
+                Text(
+                  'Student',
+                  style: TextStyle(
+                    fontSize: 14,
+                    fontWeight: FontWeight.w700,
+                    color: AppColors.earth,
+                  ),
+                ),
+              ],
             ),
           ),
-        ),
-        TextButton(onPressed: _logOut, child: const Text('Log out')),
-      ],
+          TextButton(onPressed: _logOut, child: const Text('Log out')),
+        ],
+      ),
     ),
   );
+
+  /// The latest Student message got no OASSIS reply, e.g. the reply call
+  /// failed after the message was saved.
+  bool get _lastMessageUnanswered {
+    if (_isSending || _messages.isEmpty) return false;
+    final last = _messages.last;
+    return last.isStudentMessage &&
+        !last.isArchived &&
+        last.deliveryState == MessageDeliveryState.sent;
+  }
+
+  Future<void> _askAgain(ChatMessage message) async {
+    setState(() => _isSending = true);
+    WidgetsBinding.instance.addPostFrameCallback((_) => _scrollToBottom());
+    final reply = await _chatService.requestReply(messageId: message.id);
+    if (!mounted) return;
+    setState(() {
+      _isSending = false;
+      if (reply != null) _messages = [..._messages, reply];
+    });
+    WidgetsBinding.instance.addPostFrameCallback((_) => _scrollToBottom());
+    if (reply == null) {
+      _showMessage('OASSIS still could not reply. Try again in a moment.');
+    }
+  }
 
   Widget _messageList() {
     if (_isLoading) return const Center(child: CircularProgressIndicator());
@@ -416,7 +452,8 @@ class _StudentChatScreenState extends State<StudentChatScreen> {
     return ListView.builder(
       controller: _scrollController,
       padding: const EdgeInsets.symmetric(horizontal: 16),
-      itemCount: _messages.length + (_isLoadingOlder ? 1 : 0),
+      itemCount:
+          _messages.length + (_isLoadingOlder ? 1 : 0) + (_isSending ? 1 : 0),
       itemBuilder: (context, index) {
         if (_isLoadingOlder && index == 0) {
           return const Padding(
@@ -424,34 +461,65 @@ class _StudentChatScreenState extends State<StudentChatScreen> {
             child: Center(child: CircularProgressIndicator()),
           );
         }
+        if (_isSending &&
+            index == _messages.length + (_isLoadingOlder ? 1 : 0)) {
+          return Semantics(
+            liveRegion: true,
+            child: const Padding(
+              padding: EdgeInsets.only(bottom: 12),
+              child: Text(
+                'OASSIS is typing...',
+                style: TextStyle(
+                  fontStyle: FontStyle.italic,
+                  color: AppColors.inkMuted,
+                ),
+              ),
+            ),
+          );
+        }
         final message = _messages[index - (_isLoadingOlder ? 1 : 0)];
         final rating = _ratings[message.id];
+        final bubble = ChatMessageBubble(
+          text: message.content,
+          isUser: message.isStudentMessage,
+          isPending: message.deliveryState == MessageDeliveryState.pending,
+          isFailed: message.deliveryState == MessageDeliveryState.failed,
+          isArchived: message.isArchived,
+          onRetry: message.deliveryState == MessageDeliveryState.failed
+              ? () => _handleSend(retryMessage: message)
+              : null,
+          onEdit: message.isStudentMessage && !message.isArchived
+              ? () => _editMessage(message)
+              : null,
+          onArchive: message.isStudentMessage && !message.isArchived
+              ? () => _archiveMessage(message)
+              : null,
+          feedback: rating == ResponseRating.up
+              ? FeedbackType.up
+              : rating == ResponseRating.down
+              ? FeedbackType.down
+              : null,
+          onFeedbackChanged: message.isOassisResponse
+              ? (value) => _saveFeedback(message, value)
+              : null,
+        );
+        final askAgain =
+            _lastMessageUnanswered && identical(message, _messages.last);
         return Padding(
           padding: const EdgeInsets.only(bottom: 12),
-          child: ChatMessageBubble(
-            text: message.content,
-            isUser: message.isStudentMessage,
-            isPending: message.deliveryState == MessageDeliveryState.pending,
-            isFailed: message.deliveryState == MessageDeliveryState.failed,
-            isArchived: message.isArchived,
-            onRetry: message.deliveryState == MessageDeliveryState.failed
-                ? () => _handleSend(retryMessage: message)
-                : null,
-            onEdit: message.isStudentMessage && !message.isArchived
-                ? () => _editMessage(message)
-                : null,
-            onArchive: message.isStudentMessage && !message.isArchived
-                ? () => _archiveMessage(message)
-                : null,
-            feedback: rating == ResponseRating.up
-                ? FeedbackType.up
-                : rating == ResponseRating.down
-                ? FeedbackType.down
-                : null,
-            onFeedbackChanged: message.isOassisResponse
-                ? (value) => _saveFeedback(message, value)
-                : null,
-          ),
+          child: askAgain
+              ? Column(
+                  crossAxisAlignment: CrossAxisAlignment.end,
+                  children: [
+                    bubble,
+                    TextButton.icon(
+                      onPressed: () => _askAgain(message),
+                      icon: const Icon(Icons.refresh, size: 18),
+                      label: const Text('Ask OASSIS again'),
+                    ),
+                  ],
+                )
+              : bubble,
         );
       },
     );

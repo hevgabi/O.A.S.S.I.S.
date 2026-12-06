@@ -1,6 +1,9 @@
 import 'package:flutter/material.dart';
+import '../theme/app_colors.dart';
+import '../widgets/oasis_header.dart';
 
 import '../app_routes.dart';
+import '../services/chat_service.dart';
 import '../theme/ui_constants.dart';
 import '../widgets/visitor_message_bubble.dart';
 
@@ -24,7 +27,6 @@ class _VisitorChatScreenState extends State<VisitorChatScreen> {
   // Set to true to open the chat with a sample exchange instead of the empty state.
   static const bool _startWithSampleExchange = false;
 
-  static const Duration _replyDelay = Duration(milliseconds: 1500);
   static const String _sampleReply = 'I can help you find it.';
   static const List<String> _suggestions = [
     'Where is the admissions office?',
@@ -89,30 +91,36 @@ class _VisitorChatScreenState extends State<VisitorChatScreen> {
       _failedText = null;
     });
     _scrollToBottom();
-    _respond(text, isRetry: false);
+    _respond(text);
   }
 
-  // Simulated response. A message containing "error" fails once so the
-  // error and retry state can be shown in the demo.
-  void _respond(String text, {required bool isRetry}) {
-    Future.delayed(_replyDelay, () {
-      if (!mounted) return;
+  Future<void> _respond(String text) async {
+    String? reply;
+    try {
+      final earlier = _messages.take(_messages.length - 1).toList();
+      reply = await VisitorReplyService.instance.reply(
+        text,
+        history: [
+          for (final m in earlier.skip(
+            earlier.length > 6 ? earlier.length - 6 : 0,
+          ))
+            {'role': m.isUser ? 'user' : 'oassis', 'content': m.text},
+        ],
+      );
+    } catch (_) {
+      reply = null;
+    }
+    if (!mounted) return;
 
-      final shouldFail = !isRetry && text.toLowerCase().contains('error');
-
-      setState(() {
-        _isSending = false;
-        if (shouldFail) {
-          _hasError = true;
-          _failedText = text;
-        } else {
-          _hasError = false;
-          _failedText = null;
-          _messages.add(VisitorMessage(text: _sampleReply, isUser: false));
-        }
-      });
-      _scrollToBottom();
+    setState(() {
+      _isSending = false;
+      _hasError = reply == null;
+      _failedText = reply == null ? text : null;
+      if (reply != null) {
+        _messages.add(VisitorMessage(text: reply, isUser: false));
+      }
     });
+    _scrollToBottom();
   }
 
   void _retry() {
@@ -124,7 +132,7 @@ class _VisitorChatScreenState extends State<VisitorChatScreen> {
       _isSending = true;
     });
     _scrollToBottom();
-    _respond(text, isRetry: true);
+    _respond(text);
   }
 
   void _goBack() {
@@ -139,7 +147,7 @@ class _VisitorChatScreenState extends State<VisitorChatScreen> {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      backgroundColor: Colors.white,
+      backgroundColor: AppColors.background,
       body: SafeArea(
         child: Center(
           child: ConstrainedBox(
@@ -149,33 +157,10 @@ class _VisitorChatScreenState extends State<VisitorChatScreen> {
             child: Column(
               children: [
                 _buildHeader(),
-                const Divider(
-                  height: 1,
-                  thickness: 1,
-                  color: UiConstants.black,
-                ),
-                const Padding(
-                  padding: EdgeInsets.fromLTRB(20, 14, 20, 12),
-                  child: Align(
-                    alignment: Alignment.centerLeft,
-                    child: Text(
-                      'Visitor',
-                      style: TextStyle(
-                        fontSize: UiConstants.labelSize,
-                        color: UiConstants.black,
-                      ),
-                    ),
-                  ),
-                ),
                 Expanded(
                   child: _messages.isEmpty
                       ? _buildEmptyState()
                       : _buildMessageList(),
-                ),
-                const Divider(
-                  height: 1,
-                  thickness: 1,
-                  color: UiConstants.black,
                 ),
                 _buildInputBar(),
               ],
@@ -187,57 +172,47 @@ class _VisitorChatScreenState extends State<VisitorChatScreen> {
   }
 
   Widget _buildHeader() {
-    return Padding(
-      padding: const EdgeInsets.symmetric(
-        horizontal: UiConstants.screenPadding,
-        vertical: 14,
-      ),
-      child: Row(
-        mainAxisAlignment: MainAxisAlignment.spaceBetween,
-        children: [
-          const Text(
-            'OASSIS',
-            style: TextStyle(
-              fontSize: 32,
-              fontWeight: FontWeight.w600,
-              color: UiConstants.black,
-            ),
-          ),
-          const SizedBox(width: UiConstants.spaceSm),
-          Flexible(
-            child: SizedBox(
-              height: 44,
-              child: Semantics(
-                button: true,
-                label: 'Back to sign in',
-                child: OutlinedButton(
-                  onPressed: _goBack,
-                  style: OutlinedButton.styleFrom(
-                    backgroundColor: UiConstants.lightButtonGray,
-                    foregroundColor: UiConstants.black,
-                    minimumSize: const Size(
-                      UiConstants.minTapTarget,
-                      UiConstants.minTapTarget - 4,
-                    ),
-                    side: const BorderSide(
-                      color: UiConstants.borderGray,
-                      width: UiConstants.borderWidth,
-                    ),
-                    shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(UiConstants.radius),
+    return OasisHeader(
+      height: 132,
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(20, 10, 12, 0),
+        child: Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            const Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    'OASSIS',
+                    style: TextStyle(
+                      fontSize: 30,
+                      fontWeight: FontWeight.w900,
+                      letterSpacing: 0.5,
+                      color: AppColors.waterDeep,
                     ),
                   ),
-                  child: const Text(
-                    'Back to sign in',
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(fontSize: 15, color: UiConstants.black),
+                  Text(
+                    'Visitor',
+                    style: TextStyle(
+                      fontSize: 14,
+                      fontWeight: FontWeight.w700,
+                      color: AppColors.earth,
+                    ),
                   ),
-                ),
+                ],
               ),
             ),
-          ),
-        ],
+            Semantics(
+              button: true,
+              label: 'Back to sign in',
+              child: TextButton(
+                onPressed: _goBack,
+                child: const Text('Back to sign in'),
+              ),
+            ),
+          ],
+        ),
       ),
     );
   }
@@ -277,9 +252,9 @@ class _VisitorChatScreenState extends State<VisitorChatScreen> {
                   child: OutlinedButton(
                     onPressed: () => _submit(question),
                     style: OutlinedButton.styleFrom(
-                      foregroundColor: UiConstants.black,
+                      foregroundColor: AppColors.waterDeep,
                       side: const BorderSide(
-                        color: UiConstants.black,
+                        color: AppColors.water,
                         width: UiConstants.borderWidth,
                       ),
                       shape: RoundedRectangleBorder(
@@ -317,7 +292,7 @@ class _VisitorChatScreenState extends State<VisitorChatScreen> {
             text: message.text,
             isUser: message.isUser,
             sentAt: message.sentAt,
-            isSample: !message.isUser,
+            isSample: !message.isUser && !VisitorReplyService.instance.isLive,
           );
         }
         return _isSending ? _buildTypingIndicator() : _buildErrorState();
@@ -334,14 +309,7 @@ class _VisitorChatScreenState extends State<VisitorChatScreen> {
         padding: EdgeInsets.symmetric(vertical: 12),
         child: Row(
           children: [
-            CircleAvatar(
-              radius: 22,
-              backgroundColor: UiConstants.bubbleGray,
-              child: Text(
-                'O',
-                style: TextStyle(fontSize: 23, color: UiConstants.black),
-              ),
-            ),
+            OasisAvatar(size: 40),
             SizedBox(width: 12),
             Text(
               'OASSIS is typing...',
@@ -364,7 +332,7 @@ class _VisitorChatScreenState extends State<VisitorChatScreen> {
         padding: const EdgeInsets.all(UiConstants.spaceMd),
         decoration: BoxDecoration(
           border: Border.all(
-            color: UiConstants.black,
+            color: AppColors.earth,
             width: UiConstants.borderWidth,
           ),
           borderRadius: BorderRadius.circular(UiConstants.bubbleRadius),
@@ -392,13 +360,13 @@ class _VisitorChatScreenState extends State<VisitorChatScreen> {
               child: OutlinedButton(
                 onPressed: _retry,
                 style: OutlinedButton.styleFrom(
-                  foregroundColor: UiConstants.black,
+                  foregroundColor: AppColors.waterDeep,
                   minimumSize: const Size(
                     UiConstants.minTapTarget,
                     UiConstants.minTapTarget,
                   ),
                   side: const BorderSide(
-                    color: UiConstants.black,
+                    color: AppColors.water,
                     width: UiConstants.borderWidth,
                   ),
                   shape: RoundedRectangleBorder(
@@ -415,7 +383,11 @@ class _VisitorChatScreenState extends State<VisitorChatScreen> {
   }
 
   Widget _buildInputBar() {
-    return Padding(
+    return Container(
+      decoration: const BoxDecoration(
+        color: AppColors.white,
+        border: Border(top: BorderSide(color: AppColors.line)),
+      ),
       padding: const EdgeInsets.all(UiConstants.spaceMd),
       child: Row(
         children: [
@@ -440,13 +412,13 @@ class _VisitorChatScreenState extends State<VisitorChatScreen> {
               child: ElevatedButton(
                 onPressed: _canSend ? _sendFromInput : null,
                 style: ElevatedButton.styleFrom(
-                  backgroundColor: UiConstants.lightButtonGray,
-                  foregroundColor: UiConstants.black,
-                  disabledBackgroundColor: const Color(0xFFF2F2F2),
-                  disabledForegroundColor: Colors.black38,
+                  backgroundColor: AppColors.water,
+                  foregroundColor: AppColors.white,
+                  disabledBackgroundColor: AppColors.waterTint,
+                  disabledForegroundColor: AppColors.inkMuted,
                   minimumSize: const Size(80, UiConstants.inputHeight),
                   elevation: 0,
-                  side: const BorderSide(color: UiConstants.borderGray),
+                  side: BorderSide.none,
                   shape: RoundedRectangleBorder(
                     borderRadius: BorderRadius.circular(UiConstants.radius),
                   ),
@@ -457,7 +429,7 @@ class _VisitorChatScreenState extends State<VisitorChatScreen> {
                         height: 22,
                         child: CircularProgressIndicator(
                           strokeWidth: 2,
-                          color: UiConstants.black,
+                          color: AppColors.white,
                         ),
                       )
                     : const Text('Send', style: TextStyle(fontSize: 20)),

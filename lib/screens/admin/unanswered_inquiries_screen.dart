@@ -1,11 +1,15 @@
 import 'package:flutter/material.dart';
+import '../../theme/app_colors.dart';
 
 import '../../app_routes.dart';
+import '../../models/knowledge_entry.dart';
 import '../../models/unanswered_inquiry.dart';
 import '../../services/admin_service.dart';
 import '../../services/auth_service.dart';
+import '../../services/knowledge_base_service.dart';
 import 'interaction_logs_screen.dart';
 import 'knowledge_base_screen.dart';
+import 'knowledge_entry_editor.dart';
 
 class UnansweredInquiriesScreen extends StatefulWidget {
   const UnansweredInquiriesScreen({super.key});
@@ -18,8 +22,8 @@ class UnansweredInquiriesScreen extends StatefulWidget {
 class _UnansweredInquiriesScreenState extends State<UnansweredInquiriesScreen> {
   late Future<List<UnansweredInquiry>> _inquiriesFuture;
 
-  static const Color _ink = Color(0xFF17333D);
-  static const Color _teal = Color(0xFF176B67);
+  static const Color _ink = AppColors.ink;
+  static const Color _teal = AppColors.water;
 
   @override
   void initState() {
@@ -36,6 +40,77 @@ class _UnansweredInquiriesScreenState extends State<UnansweredInquiriesScreen> {
     return '${local.month}/${local.day}/${local.year} · '
         '${local.hour.toString().padLeft(2, '0')}:${local.minute.toString().padLeft(2, '0')}';
   }
+
+  Future<void> _createEntry(UnansweredInquiry inquiry) async {
+    final result = await KnowledgeEntryEditor.open(
+      context,
+      initialTitle: inquiry.question.length > 200
+          ? inquiry.question.substring(0, 200)
+          : inquiry.question,
+    );
+    if (result == null || !mounted) return;
+    final messenger = ScaffoldMessenger.of(context);
+    try {
+      final entry = await KnowledgeBaseService.instance.addEntry(
+        title: result.title,
+        content: result.content,
+        status: result.status,
+        category: result.category,
+        office: result.office,
+        validUntil: result.validUntil,
+      );
+      await AdminService.instance.resolveInquiry(inquiry.id, entryId: entry.id);
+      if (mounted) setState(_load);
+      messenger.showSnackBar(
+        SnackBar(
+          content: Text('Saved to Knowledge Base as ${_label(result.status)}.'),
+        ),
+      );
+    } catch (error) {
+      messenger.showSnackBar(
+        SnackBar(content: Text('Could not save the entry: $error')),
+      );
+    }
+  }
+
+  Future<void> _dismiss(UnansweredInquiry inquiry) async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: const Text('Dismiss this question?'),
+        content: const Text(
+          'Use this for spam, off-topic or already answered questions. '
+          'It leaves this list but stays in the logs.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(dialogContext, false),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(dialogContext, true),
+            child: const Text('Dismiss'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true || !mounted) return;
+    final messenger = ScaffoldMessenger.of(context);
+    try {
+      await AdminService.instance.resolveInquiry(inquiry.id);
+      if (mounted) setState(_load);
+    } catch (error) {
+      messenger.showSnackBar(
+        SnackBar(content: Text('Could not dismiss the question: $error')),
+      );
+    }
+  }
+
+  static String _label(KnowledgeEntryStatus status) => switch (status) {
+    KnowledgeEntryStatus.draft => 'a draft',
+    KnowledgeEntryStatus.pendingApproval => 'pending approval',
+    KnowledgeEntryStatus.published => 'published',
+  };
 
   void _showDetails(UnansweredInquiry inquiry) {
     showDialog<void>(
@@ -86,7 +161,7 @@ class _UnansweredInquiriesScreenState extends State<UnansweredInquiriesScreen> {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      backgroundColor: const Color(0xFFFDFEFE),
+      backgroundColor: AppColors.background,
       appBar: AppBar(
         title: const Text('Unanswered Inquiries'),
         titleTextStyle: const TextStyle(
@@ -94,7 +169,7 @@ class _UnansweredInquiriesScreenState extends State<UnansweredInquiriesScreen> {
           fontSize: 20,
           fontWeight: FontWeight.w700,
         ),
-        backgroundColor: const Color(0xFFFDFEFE),
+        backgroundColor: AppColors.background,
         elevation: 0,
         actions: [
           TextButton.icon(
@@ -166,7 +241,7 @@ class _UnansweredInquiriesScreenState extends State<UnansweredInquiriesScreen> {
     elevation: 0,
     color: Colors.white,
     shape: RoundedRectangleBorder(
-      side: const BorderSide(color: Color(0xFFD8DFDF)),
+      side: const BorderSide(color: AppColors.line),
       borderRadius: BorderRadius.circular(12),
     ),
     child: Padding(
@@ -185,16 +260,29 @@ class _UnansweredInquiriesScreenState extends State<UnansweredInquiriesScreen> {
           const SizedBox(height: 7),
           Text(
             '${inquiry.sourceLabel} · ${_formatDate(inquiry.recordedAt)}',
-            style: const TextStyle(color: Color(0xFF64747A), fontSize: 13),
+            style: const TextStyle(color: AppColors.inkMuted, fontSize: 13),
           ),
           const SizedBox(height: 8),
-          Align(
-            alignment: Alignment.centerRight,
-            child: TextButton.icon(
-              onPressed: () => _showDetails(inquiry),
-              icon: const Icon(Icons.visibility_outlined, size: 17),
-              label: const Text('View details'),
-            ),
+          Wrap(
+            alignment: WrapAlignment.end,
+            spacing: 8,
+            children: [
+              TextButton.icon(
+                onPressed: () => _showDetails(inquiry),
+                icon: const Icon(Icons.visibility_outlined, size: 17),
+                label: const Text('View details'),
+              ),
+              TextButton.icon(
+                onPressed: () => _dismiss(inquiry),
+                icon: const Icon(Icons.close, size: 17),
+                label: const Text('Dismiss'),
+              ),
+              FilledButton.icon(
+                onPressed: () => _createEntry(inquiry),
+                icon: const Icon(Icons.add, size: 17),
+                label: const Text('Answer it'),
+              ),
+            ],
           ),
         ],
       ),
@@ -204,7 +292,7 @@ class _UnansweredInquiriesScreenState extends State<UnansweredInquiriesScreen> {
   Widget _sampleNotice() => Container(
     padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 9),
     decoration: BoxDecoration(
-      color: const Color(0xFFEAF3F1),
+      color: AppColors.waterTint,
       borderRadius: BorderRadius.circular(8),
     ),
     child: const Row(
@@ -213,7 +301,7 @@ class _UnansweredInquiriesScreenState extends State<UnansweredInquiriesScreen> {
         SizedBox(width: 7),
         Expanded(
           child: Text(
-            'Prototype sample data only. All locally available records are shown; backend pagination is not configured.',
+            'Open questions OASSIS could not answer. "Answer it" turns one into a knowledge entry; "Dismiss" removes spam or off-topic ones. Shows the 50 most recent.',
             style: TextStyle(color: _ink, fontSize: 12),
           ),
         ),
