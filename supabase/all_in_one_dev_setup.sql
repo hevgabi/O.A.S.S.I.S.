@@ -13,6 +13,31 @@
 -- Earlier prototype trigger on auth.users (safe if it does not exist)
 drop trigger if exists on_auth_user_created on auth.users;
 
+-- Migration 15 (stored file cleanup)
+drop policy if exists knowledge_files_admin_delete on storage.objects;
+drop policy if exists knowledge_files_admin_select on storage.objects;
+
+-- Migration 14 (large documents; its columns go with the table)
+drop policy if exists knowledge_files_admin_insert on storage.objects;
+
+-- Migration 13 (documents, retrieval, cache, traces; the column goes with its table)
+drop function if exists public.knowledge_version();
+drop function if exists public.match_knowledge(text, extensions.vector, integer);
+drop function if exists public.entries_needing_embedding(integer);
+drop table if exists public.reply_traces         cascade;
+drop table if exists public.response_cache       cascade;
+drop table if exists public.knowledge_embeddings cascade;
+alter table if exists public.knowledge_entries drop column if exists source_document_id;
+drop table if exists public.knowledge_documents  cascade;
+-- The knowledge-files bucket and the vector extension are left in place.
+
+-- Migration 12 (activation codes)
+drop function if exists public.complete_activation(text);
+drop function if exists public.activation_code_matches(text, text);
+drop function if exists public.admin_list_students();
+drop function if exists public.admin_issue_activation_code(text);
+drop table if exists public.activation_codes cascade;
+
 -- Migration 11 (entry details and inquiry resolution; columns go with the tables)
 drop function if exists public.admin_resolve_inquiry(uuid, uuid);
 
@@ -1208,6 +1233,440 @@ revoke all on function public.admin_resolve_inquiry(uuid, uuid)
 grant execute on function public.admin_resolve_inquiry(uuid, uuid)
   to authenticated, service_role;
 
+-- ===== migrations/20261206000012_activation_codes.sql =====
+-- Migration 12: Student activation codes
+-- An Admin enters a Student email; the Student profile is provisioned if new and
+-- a one-time activation code is issued. Only a bcrypt hash of the code is
+-- stored. The activate-student Edge Function checks the code, creates the Auth
+-- account with the Student's own password, then completes the activation.
+
+create table public.activation_codes (
+  profile_id           uuid        primary key
+                       references public.profiles (profile_id) on delete cascade,
+  code_hash            text        not null,
+  expires_at           timestamptz not null,
+  issued_by_profile_id uuid        not null
+                       references public.profiles (profile_id) on delete restrict,
+  issued_at            timestamptz not null default now()
+);
+
+comment on table public.activation_codes is
+  'One open activation code per provisioned Student. Hash only; server-side access.';
+
+revoke all on table public.activation_codes from anon, authenticated;
+grant all on table public.activation_codes to service_role;
+alter table public.activation_codes enable row level security;
+
+-- ---------- Admin: provision a Student and issue a code ----------
+create function public.admin_issue_activation_code(p_email text)
+returns table (email text, code text, expires_at timestamptz)
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+  v_email    text := lower(btrim(coalesce(p_email, '')));
+  v_alphabet text := 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';  -- 32, no 0/O/1/I
+  v_bytes    bytea := extensions.gen_random_bytes(8);
+  v_code     text := '';
+  v_profile  public.profiles;
+  v_expires  timestamptz := now() + interval '7 days';
+begin
+  if not public.is_admin() then
+    raise exception 'forbidden' using errcode = '42501';
+  end if;
+  if v_email !~ '^[^@[:space:]]+@[^@[:space:]]+\.[^@[:space:]]+$' then
+    raise exception 'invalid_input: enter a valid email' using errcode = '22023';
+  end if;
+
+  select * into v_profile from public.profiles p where p.email = v_email;
+  if not found then
+    insert into public.profiles (email, role, account_status)
+    values (v_email, 'student', 'provisioned')
+    returning * into v_profile;
+  elsif v_profile.role <> 'student' or v_profile.account_status <> 'provisioned' then
+    raise exception 'invalid_input: this account is already active or is not a Student'
+      using errcode = '22023';
+  end if;
+
+  for i in 0..7 loop
+    v_code := v_code || substr(v_alphabet, get_byte(v_bytes, i) % 32 + 1, 1);
+  end loop;
+
+  insert into public.activation_codes as a
+    (profile_id, code_hash, expires_at, issued_by_profile_id)
+  values (v_profile.profile_id,
+          extensions.crypt(v_code, extensions.gen_salt('bf', 8)),
+          v_expires, public.current_profile_id())
+  on conflict on constraint activation_codes_pkey do update
+    set code_hash = excluded.code_hash,
+        expires_at = excluded.expires_at,
+        issued_by_profile_id = excluded.issued_by_profile_id,
+        issued_at = now();
+
+  return query
+  select v_email, substr(v_code, 1, 4) || '-' || substr(v_code, 5, 4), v_expires;
+end;
+$$;
+
+create function public.admin_list_students()
+returns table (
+  profile_id uuid, email text, account_status varchar, activated_at timestamptz,
+  created_at timestamptz, code_expires_at timestamptz
+)
+language plpgsql
+stable
+security definer
+set search_path = ''
+as $$
+begin
+  if not public.is_admin() then
+    raise exception 'forbidden' using errcode = '42501';
+  end if;
+
+  return query
+  select p.profile_id, p.email, p.account_status, p.activated_at, p.created_at,
+         a.expires_at
+  from public.profiles p
+  left join public.activation_codes a on a.profile_id = p.profile_id
+  where p.role = 'student'
+  order by p.account_status = 'provisioned' desc, p.email;
+end;
+$$;
+
+-- ---------- Server-side only (activate-student Edge Function) ----------
+-- ponytail: no per-email attempt limit; 32^8 codes with a 7-day expiry.
+-- Add an attempts counter if guessing shows up in the logs.
+create function public.activation_code_matches(p_email text, p_code text)
+returns boolean
+language sql
+stable
+security definer
+set search_path = ''
+as $$
+  select exists (
+    select 1
+    from public.profiles p
+    join public.activation_codes a on a.profile_id = p.profile_id
+    where p.email = lower(btrim(coalesce(p_email, '')))
+      and p.role = 'student'
+      and p.account_status = 'provisioned'
+      and a.expires_at > now()
+      and a.code_hash = extensions.crypt(
+        upper(replace(btrim(coalesce(p_code, '')), '-', '')), a.code_hash)
+  )
+$$;
+
+create function public.complete_activation(p_email text)
+returns public.profiles
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+  v_profile public.profiles;
+begin
+  update public.profiles p
+  set account_status = 'active', activated_at = now()
+  where p.email = lower(btrim(coalesce(p_email, '')))
+    and p.role = 'student'
+    and p.account_status = 'provisioned'
+    and exists (
+      select 1 from public.activation_codes a
+      where a.profile_id = p.profile_id and a.expires_at > now()
+    )
+  returning * into v_profile;
+
+  if not found then
+    raise exception 'not_found: no pending activation for this email'
+      using errcode = 'P0002';
+  end if;
+
+  delete from public.activation_codes a where a.profile_id = v_profile.profile_id;
+  return v_profile;
+end;
+$$;
+
+revoke all on function
+  public.admin_issue_activation_code(text),
+  public.admin_list_students(),
+  public.activation_code_matches(text, text),
+  public.complete_activation(text)
+from public, anon, authenticated;
+
+grant execute on function
+  public.admin_issue_activation_code(text),
+  public.admin_list_students()
+to authenticated, service_role;
+
+grant execute on function
+  public.activation_code_matches(text, text),
+  public.complete_activation(text)
+to service_role;
+
+-- Activation now needs a code, so signing in no longer activates an account.
+revoke execute on function public.activate_my_account() from authenticated;
+
+-- ===== migrations/20261206000013_documents_retrieval_cache.sql =====
+-- Migration 13: knowledge documents, hybrid retrieval, response cache, traces
+-- * Admins upload an official file; the ingest-document Edge Function reads it
+--   once with Gemini and saves draft knowledge entries linked to the file.
+-- * Published entries get Gemini embeddings (pgvector). match_knowledge ranks
+--   them by vector similarity and full-text match (Reciprocal Rank Fusion).
+-- * response_cache reuses answers until the published knowledge changes.
+-- * reply_traces records how each reply was produced, without question text.
+-- All new objects are server-side except the Admin document list/delete and
+-- the Admin trace read.
+
+create extension if not exists vector with schema extensions;
+
+-- ---------- Documents ----------
+create table public.knowledge_documents (
+  document_id            uuid         primary key default gen_random_uuid(),
+  file_name              varchar(255) not null check (length(btrim(file_name)) > 0),
+  mime_type              varchar(100) not null,
+  storage_path           text         not null unique,
+  status                 varchar(12)  not null default 'processing'
+                         check (status in ('processing', 'ready', 'failed')),
+  entry_count            integer      not null default 0,
+  error_message          text,
+  uploaded_by_profile_id uuid         not null
+                         references public.profiles (profile_id) on delete restrict,
+  uploaded_at            timestamptz  not null default now(),
+  processed_at           timestamptz
+);
+
+comment on table public.knowledge_documents is
+  'Official files an Admin uploaded. OASSIS reads each file once and stores the result as draft knowledge entries.';
+
+-- Entries made from a file go away with the file.
+alter table public.knowledge_entries
+  add column source_document_id uuid
+    references public.knowledge_documents (document_id) on delete cascade;
+
+create index knowledge_entries_source_idx
+  on public.knowledge_entries (source_document_id);
+
+revoke all on table public.knowledge_documents from anon, authenticated;
+grant select, delete on table public.knowledge_documents to authenticated;
+grant all on table public.knowledge_documents to service_role;
+alter table public.knowledge_documents enable row level security;
+
+create policy documents_admin_select on public.knowledge_documents
+  for select to authenticated using (public.is_admin());
+create policy documents_admin_delete on public.knowledge_documents
+  for delete to authenticated using (public.is_admin());
+
+-- Original files. Private; only the Edge Function (service role) touches it.
+insert into storage.buckets (id, name, public, file_size_limit)
+values ('knowledge-files', 'knowledge-files', false, 10485760)
+on conflict (id) do nothing;
+
+-- ---------- Embeddings and hybrid retrieval ----------
+create table public.knowledge_embeddings (
+  entry_id    uuid        primary key
+              references public.knowledge_entries (entry_id) on delete cascade,
+  embedding   extensions.vector(768) not null,
+  embedded_at timestamptz not null default now()
+);
+
+comment on table public.knowledge_embeddings is
+  'Gemini embedding of a knowledge entry (title, office and content). Server-side only.';
+
+revoke all on table public.knowledge_embeddings from anon, authenticated;
+grant all on table public.knowledge_embeddings to service_role;
+alter table public.knowledge_embeddings enable row level security;
+
+-- Published, unexpired entries with no embedding or an outdated one.
+create function public.entries_needing_embedding(p_limit integer default 50)
+returns table (entry_id uuid, title varchar, content text, office varchar)
+language sql
+stable
+security definer
+set search_path = ''
+as $$
+  select e.entry_id, e.title, e.content, e.office
+  from public.knowledge_entries e
+  left join public.knowledge_embeddings k on k.entry_id = e.entry_id
+  where e.publication_status = 'published'
+    and (e.valid_until is null or e.valid_until >= current_date)
+    and (k.entry_id is null or k.embedded_at < e.updated_at)
+  order by e.updated_at
+  limit least(greatest(coalesce(p_limit, 50), 1), 100)
+$$;
+
+-- ponytail: ranks every published entry in one query. Add an HNSW index on
+-- knowledge_embeddings.embedding past a few thousand entries.
+create function public.match_knowledge(
+  p_query text,
+  p_embedding extensions.vector(768) default null,
+  p_limit integer default 12
+)
+returns table (
+  entry_id uuid, title varchar, content text, category varchar, office varchar
+)
+language sql
+stable
+security definer
+set search_path = ''
+as $$
+  with live as (
+    select e.entry_id, e.title, e.content, e.category, e.office, e.updated_at,
+           to_tsvector('simple', e.title || ' ' || coalesce(e.office, '') || ' ' || e.content) as doc
+    from public.knowledge_entries e
+    where e.publication_status = 'published'
+      and (e.valid_until is null or e.valid_until >= current_date)
+  ),
+  -- Any word may match (OR), so a long Taglish question still finds entries.
+  query as (
+    select to_tsquery('simple', coalesce(nullif(array_to_string(array_remove(
+             regexp_split_to_array(lower(regexp_replace(coalesce(p_query, ''),
+               '[^[:alnum:][:space:]]', ' ', 'g')), '[[:space:]]+'), ''),
+             ' | '), ''), 'zzzznomatch')) as q
+  ),
+  by_vector as (
+    select l.entry_id,
+           row_number() over (
+             order by k.embedding operator(extensions.<=>) p_embedding
+           ) as rank
+    from live l
+    join public.knowledge_embeddings k on k.entry_id = l.entry_id
+    where p_embedding is not null
+    order by k.embedding operator(extensions.<=>) p_embedding
+    limit 30
+  ),
+  by_text as (
+    select l.entry_id,
+           row_number() over (order by ts_rank(l.doc, query.q) desc) as rank
+    from live l, query
+    where l.doc @@ query.q
+    order by ts_rank(l.doc, query.q) desc
+    limit 30
+  ),
+  fused as (
+    select f.entry_id, sum(1.0 / (60 + f.rank)) as score
+    from (select * from by_vector union all select * from by_text) f
+    group by f.entry_id
+  )
+  select l.entry_id, l.title, l.content, l.category, l.office
+  from fused f
+  join live l on l.entry_id = f.entry_id
+  order by f.score desc, l.updated_at desc
+  limit least(greatest(coalesce(p_limit, 12), 1), 50)
+$$;
+
+-- Changes whenever a published entry is added, edited, removed or expires.
+create function public.knowledge_version()
+returns text
+language sql
+stable
+security definer
+set search_path = ''
+as $$
+  select md5(coalesce(string_agg(e.entry_id::text || e.updated_at::text, ','
+                                 order by e.entry_id), '')
+             || current_date::text)
+  from public.knowledge_entries e
+  where e.publication_status = 'published'
+    and (e.valid_until is null or e.valid_until >= current_date)
+$$;
+
+-- ---------- Response cache ----------
+create table public.response_cache (
+  question_key      text        primary key,
+  knowledge_version text        not null,
+  answer            text        not null,
+  answered          boolean     not null,
+  source_ids        uuid[]      not null default '{}',
+  created_at        timestamptz not null default now(),
+  expires_at        timestamptz not null default now() + interval '7 days',
+  hit_count         integer     not null default 0
+);
+
+comment on table public.response_cache is
+  'Validated answers to first questions (no conversation context), reused while the published knowledge is unchanged. Server-side only.';
+
+revoke all on table public.response_cache from anon, authenticated;
+grant all on table public.response_cache to service_role;
+alter table public.response_cache enable row level security;
+
+-- ---------- Reply traces ----------
+create table public.reply_traces (
+  trace_id      uuid        primary key default gen_random_uuid(),
+  created_at    timestamptz not null default now(),
+  channel       varchar(10) not null check (channel in ('student', 'visitor')),
+  method        varchar(14) not null
+                check (method in ('llm', 'cache', 'rate_limited', 'error')),
+  answered      boolean,
+  retrieved_ids uuid[]      not null default '{}',
+  source_ids    uuid[]      not null default '{}',
+  model         varchar(60),
+  latency_ms    integer,
+  input_tokens  integer,
+  output_tokens integer
+);
+
+comment on table public.reply_traces is
+  'How each OASSIS reply was produced: method, retrieved and cited entries, model, latency and tokens. No question text or user identity.';
+
+create index reply_traces_created_idx on public.reply_traces (created_at desc);
+
+revoke all on table public.reply_traces from anon, authenticated;
+grant select on table public.reply_traces to authenticated;
+grant all on table public.reply_traces to service_role;
+alter table public.reply_traces enable row level security;
+
+create policy traces_admin_select on public.reply_traces
+  for select to authenticated using (public.is_admin());
+
+-- ---------- function privileges ----------
+revoke all on function
+  public.entries_needing_embedding(integer),
+  public.match_knowledge(text, extensions.vector, integer),
+  public.knowledge_version()
+from public, anon, authenticated;
+
+grant execute on function
+  public.entries_needing_embedding(integer),
+  public.match_knowledge(text, extensions.vector, integer),
+  public.knowledge_version()
+to service_role;
+
+-- ===== migrations/20261206000014_large_documents.sql =====
+-- Migration 14: large official files (up to 20 MB)
+-- The app uploads the file straight to the knowledge-files bucket; the
+-- ingest-document Edge Function then reads it in parts (15 PDF pages or one
+-- block of text at a time) and records progress here.
+
+alter table public.knowledge_documents
+  add column total_parts integer,
+  add column parts_done  integer not null default 0,
+  add column gemini_file text;
+
+comment on column public.knowledge_documents.total_parts is
+  'Number of parts the file is read in. NULL until counted.';
+comment on column public.knowledge_documents.gemini_file is
+  'Temporary Gemini File API name while a PDF is being read. Server-side use.';
+
+update storage.buckets set file_size_limit = 20971520 where id = 'knowledge-files';
+
+-- Admins upload originals directly; nobody else can write or read them.
+create policy knowledge_files_admin_insert on storage.objects
+  for insert to authenticated
+  with check (bucket_id = 'knowledge-files' and public.is_admin());
+
+-- ===== migrations/20261206000015_document_file_cleanup.sql =====
+-- Migration 15: Admins remove an uploaded original when they delete its
+-- knowledge_documents record, so the bucket does not keep orphaned files.
+
+create policy knowledge_files_admin_select on storage.objects
+  for select to authenticated
+  using (bucket_id = 'knowledge-files' and public.is_admin());
+
+create policy knowledge_files_admin_delete on storage.objects
+  for delete to authenticated
+  using (bucket_id = 'knowledge-files' and public.is_admin());
+
 -- ===== seed.sql =====
 -- Development seed data. Safe to re-run (fixed IDs, ON CONFLICT DO NOTHING).
 -- Run AFTER all migrations, as the postgres role (SQL Editor or psql).
@@ -1217,7 +1676,7 @@ grant execute on function public.admin_resolve_inquiry(uuid, uuid)
 --
 --   admin@mail.com        Admin, active
 --   student@mail.com      Student, active
---   newstudent@mail.com   Student, provisioned (must call activate_my_account())
+--   newstudent@mail.com   Student, provisioned (needs an Admin activation code)
 
 -- profiles --
 insert into public.profiles (profile_id, email, role, account_status, activated_at, created_at) values

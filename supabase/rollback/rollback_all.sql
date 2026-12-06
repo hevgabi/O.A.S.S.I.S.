@@ -6,6 +6,31 @@
 -- Earlier prototype trigger on auth.users (safe if it does not exist)
 drop trigger if exists on_auth_user_created on auth.users;
 
+-- Migration 15 (stored file cleanup)
+drop policy if exists knowledge_files_admin_delete on storage.objects;
+drop policy if exists knowledge_files_admin_select on storage.objects;
+
+-- Migration 14 (large documents; its columns go with the table)
+drop policy if exists knowledge_files_admin_insert on storage.objects;
+
+-- Migration 13 (documents, retrieval, cache, traces; the column goes with its table)
+drop function if exists public.knowledge_version();
+drop function if exists public.match_knowledge(text, extensions.vector, integer);
+drop function if exists public.entries_needing_embedding(integer);
+drop table if exists public.reply_traces         cascade;
+drop table if exists public.response_cache       cascade;
+drop table if exists public.knowledge_embeddings cascade;
+alter table if exists public.knowledge_entries drop column if exists source_document_id;
+drop table if exists public.knowledge_documents  cascade;
+-- The knowledge-files bucket and the vector extension are left in place.
+
+-- Migration 12 (activation codes)
+drop function if exists public.complete_activation(text);
+drop function if exists public.activation_code_matches(text, text);
+drop function if exists public.admin_list_students();
+drop function if exists public.admin_issue_activation_code(text);
+drop table if exists public.activation_codes cascade;
+
 -- Migration 11 (entry details and inquiry resolution; columns go with the tables)
 drop function if exists public.admin_resolve_inquiry(uuid, uuid);
 

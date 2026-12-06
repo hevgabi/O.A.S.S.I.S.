@@ -5,6 +5,9 @@
 //            {"message": <messages row>}.
 //   Visitor: POST {"message": "<text>", "history"?: [{role, content}]}. Nothing is stored except the question
 //            log; returns {"answer", "answered", "sources"}.
+// Retrieval is hybrid (Gemini embeddings + keyword, see match_knowledge);
+// first questions are cached per knowledge version; every reply leaves a
+// reply_traces row.
 // Secrets: GEMINI_API_KEY (required), GEMINI_MODEL (optional).
 import { createClient } from "npm:@supabase/supabase-js@2";
 import {
@@ -12,6 +15,7 @@ import {
   cleanHistory,
   type KnowledgeEntry,
   parseReply,
+  PROMPT_VERSION,
   SYSTEM_PROMPT,
   type Turn,
 } from "./reply.ts";
@@ -46,47 +50,212 @@ function json(body: unknown, status = 200) {
   });
 }
 
-async function generate(question: string, history: Turn[] = []) {
-  // ponytail: the whole published knowledge base goes into the prompt. Switch
-  // to full-text or pgvector search once it grows past ~100 entries.
-  const { data, error } = await admin.rpc("get_published_knowledge", {
-    p_limit: 100,
+declare const EdgeRuntime: { waitUntil(promise: Promise<unknown>): void };
+
+/** Runs a write after the response is sent, without failing the reply. */
+function background(task: PromiseLike<{ error: unknown }>, label: string) {
+  EdgeRuntime.waitUntil(
+    Promise.resolve(task).then(({ error }) => {
+      if (error) console.error(label, error);
+    }),
+  );
+}
+
+const EMBED_MODEL = "gemini-embedding-001";
+const GEMINI = "https://generativelanguage.googleapis.com/v1beta/models";
+
+type Generated = {
+  answered: boolean;
+  answer: string;
+  sources: string[];
+  sourceIds: string[];
+  method: "llm" | "cache";
+  retrievedIds: string[];
+  inputTokens?: number;
+  outputTokens?: number;
+};
+
+async function gemini(path: string, body: unknown) {
+  const res = await fetch(`${GEMINI}/${path}`, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      "x-goog-api-key": Deno.env.get("GEMINI_API_KEY")!,
+    },
+    body: JSON.stringify(body),
+  });
+  if (!res.ok) throw new Error(`Gemini ${res.status}: ${await res.text()}`);
+  return await res.json();
+}
+
+async function embed(texts: string[], taskType: string): Promise<number[][]> {
+  const body = await gemini(`${EMBED_MODEL}:batchEmbedContents`, {
+    requests: texts.map((text) => ({
+      model: `models/${EMBED_MODEL}`,
+      content: { parts: [{ text }] },
+      taskType,
+      outputDimensionality: 768,
+    })),
+  });
+  return body.embeddings.map((e: { values: number[] }) => e.values);
+}
+
+/** Embeds published entries that are new or edited since their last embedding. */
+async function refreshEmbeddings() {
+  const { data, error } = await admin.rpc("entries_needing_embedding", {
+    p_limit: 50,
   });
   if (error) throw error;
-  const entries = data as KnowledgeEntry[];
-
-  const res = await fetch(
-    `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`,
-    {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        "x-goog-api-key": Deno.env.get("GEMINI_API_KEY")!,
-      },
-      body: JSON.stringify({
-        systemInstruction: { parts: [{ text: SYSTEM_PROMPT }] },
-        contents: [{
-          role: "user",
-          parts: [{ text: buildPrompt(question, entries, history) }],
-        }],
-        generationConfig: {
-          responseMimeType: "application/json",
-          temperature: 0.2,
-        },
-      }),
-    },
+  const stale = data as KnowledgeEntry[];
+  if (stale.length === 0) return;
+  const vectors = await embed(
+    stale.map((e) => [e.title, e.office, e.content].filter(Boolean).join("\n")),
+    "RETRIEVAL_DOCUMENT",
   );
-  if (!res.ok) throw new Error(`Gemini ${res.status}: ${await res.text()}`);
+  const { error: saveError } = await admin.from("knowledge_embeddings").upsert(
+    stale.map((e, i) => ({
+      entry_id: e.entry_id,
+      embedding: JSON.stringify(vectors[i]),
+      embedded_at: new Date().toISOString(),
+    })),
+  );
+  if (saveError) throw saveError;
+}
 
-  const body = await res.json();
+/**
+ * Hybrid retrieval: vector similarity plus keyword match, fused in
+ * match_knowledge. Falls back to the newest published entries when the
+ * embedding service is down.
+ */
+async function retrieve(question: string, history: Turn[]) {
+  try {
+    await refreshEmbeddings();
+  } catch (err) {
+    console.error("embedding refresh failed", err);
+  }
+  const lastUser = [...history].reverse().find((t) => t.role === "user");
+  let embedding: number[] | null = null;
+  try {
+    [embedding] = await embed(
+      [[lastUser?.content, question].filter(Boolean).join("\n")],
+      "RETRIEVAL_QUERY",
+    );
+  } catch (err) {
+    console.error("query embedding failed", err);
+  }
+  const { data, error } = embedding
+    ? await admin.rpc("match_knowledge", {
+      p_query: question,
+      p_embedding: JSON.stringify(embedding),
+      p_limit: 12,
+    })
+    : await admin.rpc("get_published_knowledge", { p_limit: 100 });
+  if (error) throw error;
+  return data as KnowledgeEntry[];
+}
+
+/** Lowercase, single spaces, no trailing punctuation. */
+function questionKey(question: string) {
+  return question.toLowerCase().replace(/\s+/g, " ").replace(/[?.!\s]+$/, "")
+    .trim();
+}
+
+async function generate(
+  question: string,
+  history: Turn[] = [],
+): Promise<Generated> {
+  // Only first questions are cached: a follow-up depends on the conversation.
+  const key = history.length === 0 ? questionKey(question) : null;
+  let version: string | null = null;
+  if (key) {
+    const { data: v } = await admin.rpc("knowledge_version");
+    version = v ? `${v}:${PROMPT_VERSION}` : null;
+    const { data: hit } = await admin
+      .from("response_cache")
+      .select("answer, answered, source_ids, hit_count")
+      .eq("question_key", key)
+      .eq("knowledge_version", version)
+      .gt("expires_at", new Date().toISOString())
+      .maybeSingle();
+    if (hit) {
+      background(
+        admin.from("response_cache")
+          .update({ hit_count: hit.hit_count + 1 })
+          .eq("question_key", key),
+        "cache hit count",
+      );
+      return {
+        answered: hit.answered,
+        answer: hit.answer,
+        sources: [],
+        sourceIds: hit.source_ids,
+        method: "cache",
+        retrievedIds: [],
+      };
+    }
+  }
+
+  const entries = await retrieve(question, history);
+  const body = await gemini(`${model}:generateContent`, {
+    systemInstruction: { parts: [{ text: SYSTEM_PROMPT }] },
+    contents: [{
+      role: "user",
+      parts: [{ text: buildPrompt(question, entries, history) }],
+    }],
+    generationConfig: {
+      responseMimeType: "application/json",
+      temperature: 0.2,
+    },
+  });
   const text = (body.candidates?.[0]?.content?.parts ?? [])
     .map((part: { text?: string }) => part.text ?? "")
     .join("");
   const reply = parseReply(text, entries);
-  const sources = entries
-    .filter((e) => reply.sourceIds.includes(e.entry_id))
-    .map((e) => e.title);
-  return { ...reply, sources };
+
+  if (key && version) {
+    const { error } = await admin.from("response_cache").upsert({
+      question_key: key,
+      knowledge_version: version,
+      answer: reply.answer,
+      answered: reply.answered,
+      source_ids: reply.sourceIds,
+      created_at: new Date().toISOString(),
+      expires_at: new Date(Date.now() + 7 * 86_400_000).toISOString(),
+      hit_count: 0,
+    });
+    if (error) console.error(error);
+  }
+
+  return {
+    ...reply,
+    sources: entries
+      .filter((e) => reply.sourceIds.includes(e.entry_id))
+      .map((e) => e.title),
+    method: "llm",
+    retrievedIds: entries.map((e) => e.entry_id),
+    inputTokens: body.usageMetadata?.promptTokenCount,
+    outputTokens: body.usageMetadata?.candidatesTokenCount,
+  };
+}
+
+/** Records how a reply was produced. Never blocks or fails the reply. */
+function trace(
+  channel: "student" | "visitor",
+  started: number,
+  reply: Generated | null,
+  method?: "rate_limited" | "error",
+) {
+  background(admin.from("reply_traces").insert({
+    channel,
+    method: method ?? reply?.method ?? "error",
+    answered: reply?.answered ?? null,
+    retrieved_ids: reply?.retrievedIds ?? [],
+    source_ids: reply?.sourceIds ?? [],
+    model: reply?.method === "llm" ? `${model} p${PROMPT_VERSION}` : null,
+    latency_ms: Date.now() - started,
+    input_tokens: reply?.inputTokens ?? null,
+    output_tokens: reply?.outputTokens ?? null,
+  }), "trace");
 }
 
 async function answerStudent(
@@ -101,7 +270,7 @@ async function answerStudent(
     });
     if (error) throw error;
   }
-  return reply.answer;
+  return reply;
 }
 
 async function studentReply(req: Request, messageId: string) {
@@ -145,16 +314,21 @@ async function studentReply(req: Request, messageId: string) {
     })),
   );
 
+  const started = Date.now();
   let content: string;
   try {
     if ((count ?? 0) > STUDENT_PER_MINUTE) {
       content = SLOW_DOWN_REPLY;
+      trace("student", started, null, "rate_limited");
     } else {
-      content = await answerStudent(message, messageId, history);
+      const reply = await answerStudent(message, messageId, history);
+      content = reply.answer;
+      trace("student", started, reply);
     }
   } catch (err) {
     console.error(err);
     content = ERROR_REPLY;
+    trace("student", started, null, "error");
   }
   const { data: saved, error: saveError } = await admin.rpc(
     "record_oassis_response",
@@ -182,12 +356,15 @@ async function visitorReply(text: string, rawHistory: unknown) {
     .is("message_id", null)
     .gte("recorded_at", since);
   if (countError) console.error(countError);
+  const started = Date.now();
   if ((count ?? 0) >= VISITOR_PER_MINUTE) {
+    trace("visitor", started, null, "rate_limited");
     return json({ error: "rate_limited", answer: SLOW_DOWN_REPLY }, 429);
   }
 
   try {
     const reply = await generate(question, cleanHistory(rawHistory));
+    trace("visitor", started, reply);
     const { error } = await admin.rpc("log_visitor_question", {
       p_question: question,
       p_answered: reply.answered,
@@ -200,6 +377,7 @@ async function visitorReply(text: string, rawHistory: unknown) {
     });
   } catch (err) {
     console.error(err);
+    trace("visitor", started, null, "error");
     return json({ error: "reply_failed" }, 502);
   }
 }

@@ -9,10 +9,10 @@ indexes, extra checks) is additive and listed under "Decisions".
 
 ```
 supabase/
-  migrations/      11 ordered SQL files (apply in filename order)
+  migrations/      15 ordered SQL files (apply in filename order)
   rollback/        rollback_all.sql (reverse order, dev only)
   seed.sql         development data for every role
-  tests/           access_checks.sql (123 PASS/FAIL checks, self-cleaning)
+  tests/           access_checks.sql (149 PASS/FAIL checks, self-cleaning)
   all_in_one_dev_setup.sql   generated: rollback + migrations + seed
 docs/backend_service_contracts.md   what other members call
 env.example.json                    variable names only (no secrets)
@@ -33,6 +33,10 @@ env.example.json                    variable names only (no secrets)
 | 9 | `..._access_rules.sql` | identity helpers, Row Level Security, grants |
 | 10 | `..._service_functions.sql` | the callable backend functions |
 | 11 | `..._entry_details_and_resolution.sql` | entry `category`, `office`, `valid_until`, approval stamp; inquiry `resolved_at` / `resolved_entry_id`; `admin_resolve_inquiry` |
+| 12 | `..._activation_codes.sql` | `activation_codes` (hash only); `admin_issue_activation_code`, `admin_list_students`; server-only `activation_code_matches`, `complete_activation`; revokes `activate_my_account` from `authenticated` |
+| 13 | `..._documents_retrieval_cache.sql` | pgvector; `knowledge_documents` (+ `knowledge_entries.source_document_id`, `knowledge-files` bucket); `knowledge_embeddings`; `response_cache`; `reply_traces`; server-only `entries_needing_embedding`, `match_knowledge`, `knowledge_version` |
+| 14 | `..._large_documents.sql` | files up to 20 MB uploaded straight to `knowledge-files` (Admin insert policy); `knowledge_documents.total_parts`, `parts_done`, `gemini_file` for reading in parts |
+| 15 | `..._document_file_cleanup.sql` | Admin select/delete on `knowledge-files`, so deleting a file record also removes the stored original |
 
 ## Environment variable names (values never go in Git)
 
@@ -108,6 +112,15 @@ Student, Admin, Visitor, disabled and provisioned accounts.
 * **Migration 11 (2026-12-06):** its 11 new checks were run on Oassis-1 inside a
   rolled-back transaction and pass (two differ only because live data is not
   the seed). The full 123-check suite has not been rerun on a clean database.
+* **Migration 12 (2026-12-06):** its 14 new checks plus the 2 updated
+  `activate_my_account` checks were run on Oassis-1 inside a rolled-back
+  transaction and pass. The other row-count checks that fail there do so only
+  because live data is not the seed. The full 137-check suite has not been
+  rerun on a clean database.
+* **Migration 13 (2026-12-06):** its 12 new checks were run on Oassis-1 inside
+  a rolled-back transaction and pass. The live chatbot passes 10/10 cases in
+  `evals/cases.json` (`node supabase/evals/run_evals.mjs`; the questions are
+  logged as Visitor questions).
 * **Verified here (migrations 1-10):** 112/112 pass on PostgreSQL 16 with Supabase's
   `anon` / `authenticated` / `service_role` roles and `auth.jwt()` emulated.
   The suite was mutation-checked (deliberately broken rules make it fail), and
@@ -161,6 +174,6 @@ Student, Admin, Visitor, disabled and provisioned accounts.
 | 10 | Seed data for each role | Done |
 | 11 | Least-privilege rules | Done (RLS + column grants) |
 | 12 | Service contracts | Done (`docs/backend_service_contracts.md`) |
-| 13 | Test queries | Done (123 checks) |
+| 13 | Test queries | Done (149 checks) |
 | 14 | Backend README | Done (this file) |
 | 15 | Clean-DB run with results | Verified on emulated Postgres; **run on the real dev project and report** |

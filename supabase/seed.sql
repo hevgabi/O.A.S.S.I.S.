@@ -6,7 +6,7 @@
 --
 --   admin@mail.com        Admin, active
 --   student@mail.com      Student, active
---   newstudent@mail.com   Student, provisioned (must call activate_my_account())
+--   newstudent@mail.com   Student, provisioned (needs an Admin activation code)
 
 -- profiles --
 insert into public.profiles (profile_id, email, role, account_status, activated_at, created_at) values

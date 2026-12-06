@@ -28,10 +28,23 @@ test("answered reply keeps only known source ids", () => {
   });
 });
 
-test("unanswered or empty reply becomes the fallback", () => {
+test("greetings, clarifying and off-topic replies need no source", () => {
+  for (const kind of ["greeting", "clarify", "off_topic"]) {
+    const reply = parseReply(
+      JSON.stringify({ answered: true, kind, answer: "Hi!", source_ids: [] }),
+      entries,
+    );
+    assert.equal(reply.answered, true);
+    assert.equal(reply.answer, "Hi!");
+  }
+});
+
+test("unanswered, empty or unsourced campus reply becomes the fallback", () => {
   for (const raw of [
     { answered: false, answer: "Tuition is 50,000", source_ids: ["kb-1"] },
     { answered: true, answer: "   " },
+    { answered: true, kind: "campus", answer: "Tuition is 50,000", source_ids: [] },
+    { answered: true, answer: "Tuition is 50,000", source_ids: ["made-up"] },
     {},
   ]) {
     const reply = parseReply(JSON.stringify(raw), entries);

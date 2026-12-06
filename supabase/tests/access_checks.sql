@@ -197,7 +197,7 @@ select pg_temp.chk('student: get_published_knowledge returns published only', 'a
 select pg_temp.chk('student: pending entry not retrievable by search', 'authenticated', 'student@mail.com',
   $s$select * from public.get_published_knowledge('library')$s$, 'rows', 0);
 select pg_temp.chk('student: activating an already-active account is refused', 'authenticated', 'student@mail.com',
-  $s$select * from public.activate_my_account()$s$, 'error', null, 'not_found');
+  $s$select * from public.activate_my_account()$s$, 'error', null, 'permission denied');
 
 select pg_temp.chk('student: get_my_profile returns own active profile', 'authenticated', 'student@mail.com',
   $s$select * from public.get_my_profile() where role = 'student' and email = 'student@mail.com'$s$, 'rows', 1);
@@ -219,8 +219,8 @@ select pg_temp.chk('provisioned student: cannot send messages', 'authenticated',
   $s$select * from public.send_student_message('Hi')$s$, 'error', null, 'forbidden');
 select pg_temp.chk('provisioned student: sees no data', 'authenticated', 'newstudent@mail.com',
   $s$select * from public.profiles$s$, 'rows', 0);
-select pg_temp.chk('provisioned student: can activate own account', 'authenticated', 'newstudent@mail.com',
-  $s$select * from public.activate_my_account()$s$, 'rows', 1);
+select pg_temp.chk('provisioned student: cannot self-activate without a code', 'authenticated', 'newstudent@mail.com',
+  $s$select * from public.activate_my_account()$s$, 'error', null, 'permission denied');
 select pg_temp.chk('activated student: can then send a message', 'authenticated', 'newstudent@mail.com',
   $s$select * from public.send_student_message('Hello after activation')$s$, 'rows', 1, null,
   $s$select set_config('request.jwt.claims','{"email":"newstudent@mail.com","role":"authenticated"}',true), (public.activate_my_account()).profile_id$s$);
@@ -369,6 +369,74 @@ select pg_temp.chk('recent session (30 min) stays open', 'service_role', null,
        values ('00000000-0000-4000-8000-0000000000c1', now() - interval '1 hour', now() - interval '30 minutes');
        perform public.close_idle_chat_sessions();
      end $d$$s$);
+
+-- ===================== 8. ACTIVATION CODES (migration 12) =====================
+select pg_temp.chk('admin: issuing a code for a new email provisions a Student', 'authenticated', 'admin@mail.com',
+  $s$select 1 from public.admin_issue_activation_code(' Fresh@Mail.com ') c
+     where c.email = 'fresh@mail.com' and c.code ~ '^[A-Z2-9]{4}-[A-Z2-9]{4}$' and c.expires_at > now()$s$, 'rows', 1);
+select pg_temp.chk('admin: can issue a code for a provisioned Student', 'authenticated', 'admin@mail.com',
+  $s$select * from public.admin_issue_activation_code('newstudent@mail.com')$s$, 'rows', 1);
+select pg_temp.chk('admin: cannot issue a code for an active Student', 'authenticated', 'admin@mail.com',
+  $s$select * from public.admin_issue_activation_code('student@mail.com')$s$, 'error', null, 'already active');
+select pg_temp.chk('admin: invalid email rejected', 'authenticated', 'admin@mail.com',
+  $s$select * from public.admin_issue_activation_code('not-an-email')$s$, 'error', null, 'valid email');
+select pg_temp.chk('admin: lists Students with their status', 'authenticated', 'admin@mail.com',
+  $s$select * from public.admin_list_students() where email in ('student@mail.com','newstudent@mail.com')$s$, 'rows', 2);
+select pg_temp.chk('admin: cannot read activation code hashes', 'authenticated', 'admin@mail.com',
+  $s$select * from public.activation_codes$s$, 'error', null, 'permission denied');
+select pg_temp.chk('student: cannot issue activation codes', 'authenticated', 'student@mail.com',
+  $s$select * from public.admin_issue_activation_code('x@mail.com')$s$, 'error', null, 'forbidden');
+select pg_temp.chk('visitor: cannot issue activation codes', 'anon', null,
+  $s$select * from public.admin_issue_activation_code('x@mail.com')$s$, 'error', null, 'permission denied');
+select pg_temp.chk('visitor: cannot check activation codes directly', 'anon', null,
+  $s$select public.activation_code_matches('newstudent@mail.com','ABCD-2345')$s$, 'error', null, 'permission denied');
+select pg_temp.chk('server: correct code matches (dash and case ignored)', 'service_role', null,
+  $s$select 1 where public.activation_code_matches('NewStudent@mail.com','abcd-2345')$s$, 'rows', 1, null,
+  $s$insert into public.activation_codes (profile_id, code_hash, expires_at, issued_by_profile_id) values ('00000000-0000-4000-8000-0000000000b2', extensions.crypt('ABCD2345', extensions.gen_salt('bf', 4)), now() + interval '1 day', '00000000-0000-4000-8000-0000000000a1')$s$);
+select pg_temp.chk('server: wrong code does not match', 'service_role', null,
+  $s$select 1 where public.activation_code_matches('newstudent@mail.com','ABCD-2346')$s$, 'rows', 0, null,
+  $s$insert into public.activation_codes (profile_id, code_hash, expires_at, issued_by_profile_id) values ('00000000-0000-4000-8000-0000000000b2', extensions.crypt('ABCD2345', extensions.gen_salt('bf', 4)), now() + interval '1 day', '00000000-0000-4000-8000-0000000000a1')$s$);
+select pg_temp.chk('server: expired code does not match', 'service_role', null,
+  $s$select 1 where public.activation_code_matches('newstudent@mail.com','ABCD-2345')$s$, 'rows', 0, null,
+  $s$insert into public.activation_codes (profile_id, code_hash, expires_at, issued_by_profile_id) values ('00000000-0000-4000-8000-0000000000b2', extensions.crypt('ABCD2345', extensions.gen_salt('bf', 4)), now() - interval '1 minute', '00000000-0000-4000-8000-0000000000a1')$s$);
+select pg_temp.chk('server: completing activation activates and clears the code', 'service_role', null,
+  $s$select 1 from public.complete_activation('newstudent@mail.com') p
+     where p.account_status='active' and p.activated_at is not null$s$, 'rows', 1, null,
+  $s$insert into public.activation_codes (profile_id, code_hash, expires_at, issued_by_profile_id) values ('00000000-0000-4000-8000-0000000000b2', extensions.crypt('ABCD2345', extensions.gen_salt('bf', 4)), now() + interval '1 day', '00000000-0000-4000-8000-0000000000a1')$s$);
+select pg_temp.chk('server: completing without an open code is rejected', 'service_role', null,
+  $s$select * from public.complete_activation('newstudent@mail.com')$s$, 'error', null, 'not_found');
+
+-- ===================== 9. DOCUMENTS, RETRIEVAL, CACHE (migration 13) =====================
+select pg_temp.chk('admin: can list knowledge documents', 'authenticated', 'admin@mail.com',
+  $s$select * from public.knowledge_documents$s$, 'rows', 0);
+select pg_temp.chk('admin: cannot upload a document record directly', 'authenticated', 'admin@mail.com',
+  $s$insert into public.knowledge_documents (file_name, mime_type, storage_path, uploaded_by_profile_id) values ('a.pdf','application/pdf','x/a.pdf','00000000-0000-4000-8000-0000000000a1')$s$, 'error', null, 'permission denied');
+select pg_temp.chk('student: sees no knowledge documents', 'authenticated', 'student@mail.com',
+  $s$select * from public.knowledge_documents$s$, 'rows', 0, null,
+  $s$insert into public.knowledge_documents (file_name, mime_type, storage_path, uploaded_by_profile_id) values ('a.pdf','application/pdf','x/a.pdf','00000000-0000-4000-8000-0000000000a1')$s$);
+select pg_temp.chk('visitor: cannot read knowledge documents', 'anon', null,
+  $s$select * from public.knowledge_documents$s$, 'error', null, 'permission denied');
+select pg_temp.chk('admin: deleting a document removes its entries', 'postgres', null,
+  $s$select 1 where not exists (select 1 from public.knowledge_entries where entry_id = '00000000-0000-4000-8000-0000000000f8')$s$, 'rows', 1, null,
+  $s$insert into public.knowledge_documents (document_id, file_name, mime_type, storage_path, uploaded_by_profile_id) values ('00000000-0000-4000-8000-0000000000d1','a.pdf','application/pdf','x/a.pdf','00000000-0000-4000-8000-0000000000a1'); insert into public.knowledge_entries (entry_id, created_by_profile_id, title, content, source_document_id) values ('00000000-0000-4000-8000-0000000000f8','00000000-0000-4000-8000-0000000000a1','From file','Text','00000000-0000-4000-8000-0000000000d1'); delete from public.knowledge_documents where document_id = '00000000-0000-4000-8000-0000000000d1'$s$);
+select pg_temp.chk('admin: cannot read the response cache', 'authenticated', 'admin@mail.com',
+  $s$select * from public.response_cache$s$, 'error', null, 'permission denied');
+select pg_temp.chk('admin: cannot read embeddings', 'authenticated', 'admin@mail.com',
+  $s$select * from public.knowledge_embeddings$s$, 'error', null, 'permission denied');
+select pg_temp.chk('admin: can read reply traces', 'authenticated', 'admin@mail.com',
+  $s$select * from public.reply_traces$s$, 'rows', 1, null,
+  $s$insert into public.reply_traces (channel, method) values ('visitor','llm')$s$);
+select pg_temp.chk('student: sees no reply traces', 'authenticated', 'student@mail.com',
+  $s$select * from public.reply_traces$s$, 'rows', 0, null,
+  $s$insert into public.reply_traces (channel, method) values ('visitor','llm')$s$);
+select pg_temp.chk('visitor: cannot call match_knowledge', 'anon', null,
+  $s$select * from public.match_knowledge('registrar')$s$, 'error', null, 'permission denied');
+select pg_temp.chk('server: match_knowledge finds a published entry by keyword', 'service_role', null,
+  $s$select 1 from public.match_knowledge('zebrafish lab') where entry_id = '00000000-0000-4000-8000-0000000000f9'$s$, 'rows', 1, null,
+  $s$insert into public.knowledge_entries (entry_id, created_by_profile_id, title, content, publication_status) values ('00000000-0000-4000-8000-0000000000f9', '00000000-0000-4000-8000-0000000000a1', 'Zebrafish lab', 'The zebrafish lab is on the third floor.', 'published')$s$);
+select pg_temp.chk('server: new published entry needs an embedding', 'service_role', null,
+  $s$select 1 from public.entries_needing_embedding() where entry_id = '00000000-0000-4000-8000-0000000000f9'$s$, 'rows', 1, null,
+  $s$insert into public.knowledge_entries (entry_id, created_by_profile_id, title, content, publication_status) values ('00000000-0000-4000-8000-0000000000f9', '00000000-0000-4000-8000-0000000000a1', 'Zebrafish lab', 'The zebrafish lab is on the third floor.', 'published')$s$);
 
 -- ===================== runner =====================
 create function pg_temp.run_checks()

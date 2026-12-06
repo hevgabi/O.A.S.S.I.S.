@@ -28,12 +28,17 @@ final msg = await supabase.rpc('send_student_message', params: {'p_content': 'He
 
 | Operation | Call | Who | Returns |
 |-----------|------|-----|---------|
-| Activate account (first sign-in) | `rpc('activate_my_account')` | signed-in user with a `provisioned` profile | `profiles` row (now `active`). `not_found` if there is nothing to activate |
+| Activate account | `functions.invoke('activate-student', body: {email, code, password})` | anyone (anon key) holding an Admin-issued code | `{ok: true}`: the Auth account now has `password` and the profile is `active`; then sign in. A wrong, used or expired code, or an email with no pending activation, gives HTTP 400 `invalid_activation`; a password outside 8-72 characters gives 400 `weak_password` |
 | Who am I | `rpc('get_my_profile')` | active Student/Admin | own `profiles` row: `profile_id, email, role, account_status, activated_at, created_at`. `forbidden` if inactive/disabled |
 
-**Login flow:** `auth.signInWithPassword` → try `activate_my_account` (ignore
-`not_found`) → `get_my_profile` → route by `role` (`student` / `admin`).
-Sign out with `auth.signOut()`.
+**Login flow:** `auth.signInWithPassword` → `get_my_profile` → route by
+`role` (`student` / `admin`). Sign out with `auth.signOut()`.
+
+**Activation flow (migration 12):** an Admin enters the Student email in
+`admin_issue_activation_code` and gives the code to the Student. The Student
+enters email, code and a new password on Activate account; the app calls
+`activate-student`, then signs in. Signing in never activates an account:
+`activate_my_account` is no longer callable from the app.
 
 ## Student chat (role `student`, active)
 
@@ -79,6 +84,12 @@ content, sent_at, edited_at, archived_at`.
 | Interaction logs | `rpc('admin_get_interaction_logs', {p_limit?, p_before_recorded_at?})` | `log_id, question_text, recorded_at, source ('student'\|'visitor'), student_email, message_id`; newest first; limit default 50, max 200; page with the last `recorded_at` |
 | Unanswered inquiries | `rpc('admin_get_unanswered_inquiries', {p_limit?, p_before_recorded_at?})` | `inquiry_id, inquiry_text, recorded_at, source, student_email, message_id`; **open (unresolved) inquiries only** |
 | Resolve inquiry | `rpc('admin_resolve_inquiry', {p_inquiry_id, p_entry_id?})` | marks an open inquiry resolved, optionally linked to the entry that answers it; `not_found` if already resolved or the entry does not exist |
+| Issue activation code | `rpc('admin_issue_activation_code', {p_email})` | one row `email, code, expires_at`. Creates a `provisioned` Student profile if the email is new. `code` is `XXXX-XXXX`, valid 7 days, shown only here (the database keeps a bcrypt hash). Issuing again replaces the old code. `invalid_input` for a bad email or an account that is already active or not a Student |
+| Upload an official file | `storage.from('knowledge-files').uploadBinary(path, bytes)`, then `functions.invoke('ingest-document', body: {file_name, storage_path})` | PDF, DOCX, TXT or MD, up to 20 MB. Returns `{document}` with `status = 'processing'` at once. OASSIS reads the file once, in parts (15 PDF pages or about 40,000 characters each), and saves **draft** entries with `source_document_id`; then `status` becomes `ready` or `failed` (with `error_message`). 403 for non-Admins; 409 if the path was already used |
+| List files | `from('knowledge_documents').select()` | `document_id, file_name, mime_type, status, entry_count, parts_done, total_parts, error_message, uploaded_at, processed_at` |
+| Delete a file | `from('knowledge_documents').delete().eq('document_id', id)` | also deletes every entry made from it (published ones too). Then remove the original with `storage.from('knowledge-files').remove([storage_path])` |
+| Reply traces | `from('reply_traces').select()` | `method` (`llm`, `cache`, `rate_limited`, `error`), `answered`, `retrieved_ids`, `source_ids`, `model`, `latency_ms`, tokens. No question text or identity |
+| List students | `rpc('admin_list_students')` | `profile_id, email, account_status, activated_at, created_at, code_expires_at`; not-yet-activated first |
 
 Logs are **read-only audit data**: no Admin or Student can edit or delete them.
 Admins cannot read Student conversations or messages.
@@ -98,6 +109,11 @@ Never call these from the Flutter app; the service-role key must stay on the ser
 |-----------|------|---------|
 | Save an OASSIS answer | `record_oassis_response(p_conversation_id, p_content)` | `messages` row (`sender_type = 'oassis'`); updates conversation/session activity |
 | Record the fallback | `record_unanswered_for_message(p_message_id)` | `inquiry_id` (idempotent); `not_found` unless it is a Student message |
+| Check an activation code | `activation_code_matches(p_email, p_code)` | boolean; ignores case and the dash; needs a `provisioned` Student and an unexpired code |
+| Complete activation | `complete_activation(p_email)` | `profiles` row (now `active`); deletes the code. `not_found` if there is no open code |
+| Entries to embed | `entries_needing_embedding(p_limit = 50)` | published, unexpired entries with no or an outdated embedding (`chat-reply` embeds them with `gemini-embedding-001`, 768 dims, into `knowledge_embeddings`) |
+| Hybrid retrieval | `match_knowledge(p_query, p_embedding = null, p_limit = 12)` | published, unexpired entries ranked by vector similarity and keyword match (any word), fused with Reciprocal Rank Fusion |
+| Knowledge version | `knowledge_version()` | hash of the published set and today's date; `chat-reply` keys `response_cache` on it plus the prompt version |
 | Close idle sessions | `close_idle_chat_sessions(p_idle = '1 hour', p_conversation_id = null)` | number of sessions closed; stores `extracted_keywords` |
 
 **Typical chat turn:** the app calls `send_student_message` → a server

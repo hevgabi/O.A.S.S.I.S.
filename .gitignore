@@ -46,3 +46,5 @@ app.*.map.json
 
 # Supabase keys (never commit)
 env.json
+# Supabase CLI cache
+supabase/.temp/
