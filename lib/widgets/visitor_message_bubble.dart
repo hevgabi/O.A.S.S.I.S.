@@ -1,6 +1,8 @@
 import 'package:flutter/material.dart';
 
+import '../theme/app_colors.dart';
 import '../theme/ui_constants.dart';
+import 'oasis_header.dart';
 
 /// Message bubble for the Visitor Chat. Kept separate from ChatMessageBubble,
 /// which has feedback controls for the Student chat.
@@ -29,16 +31,13 @@ class VisitorMessageBubble extends StatelessWidget {
   Widget build(BuildContext context) {
     final time = formatTime(sentAt);
 
-    final avatar = CircleAvatar(
-      radius: 22,
-      backgroundColor: UiConstants.bubbleGray,
-      child: isUser
-          ? const Icon(Icons.person, color: Colors.black45, size: 28)
-          : const Text(
-              'O',
-              style: TextStyle(fontSize: 23, color: UiConstants.black),
-            ),
-    );
+    final avatar = isUser
+        ? const CircleAvatar(
+            radius: 20,
+            backgroundColor: AppColors.sandSoft,
+            child: Icon(Icons.person, color: AppColors.earth, size: 24),
+          )
+        : const OasisAvatar(size: 40);
 
     final bubble = Column(
       crossAxisAlignment: isUser
@@ -48,15 +47,22 @@ class VisitorMessageBubble extends StatelessWidget {
         Container(
           padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
           decoration: BoxDecoration(
-            color: UiConstants.bubbleGray,
-            borderRadius: BorderRadius.circular(UiConstants.bubbleRadius),
+            color: isUser ? AppColors.water : AppColors.white,
+            border: isUser ? null : Border.all(color: AppColors.line),
+            borderRadius: BorderRadius.only(
+              topLeft: Radius.circular(isUser ? 20 : 6),
+              topRight: Radius.circular(isUser ? 6 : 20),
+              bottomLeft: const Radius.circular(20),
+              bottomRight: const Radius.circular(20),
+            ),
           ),
           child: Text(
             text,
             softWrap: true,
-            style: const TextStyle(
+            style: TextStyle(
               fontSize: UiConstants.bodySize,
-              color: UiConstants.black,
+              height: 1.35,
+              color: isUser ? AppColors.white : AppColors.ink,
             ),
           ),
         ),

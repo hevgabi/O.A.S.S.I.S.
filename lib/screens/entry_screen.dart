@@ -1,4 +1,6 @@
 import 'package:flutter/material.dart';
+import '../theme/app_colors.dart';
+import '../widgets/oasis_header.dart';
 
 import '../app_routes.dart';
 import '../models/app_user.dart';
@@ -22,10 +24,7 @@ class _EntryScreenState extends State<EntryScreen> {
 
   static final RegExp _emailPattern = RegExp(r'^[^@\s]+@[^@\s]+\.[^@\s]+$');
 
-  static const Color black = Colors.black;
-  static const Color fieldGray = Color(0xFFEEEEEE);
-  static const Color buttonGray = Color(0xFFC4C4C4);
-  static const Color borderGray = Color(0xFF666666);
+  static const Color black = AppColors.ink;
 
   @override
   void dispose() {
@@ -165,29 +164,40 @@ class _EntryScreenState extends State<EntryScreen> {
                         mainAxisSize: MainAxisSize.min,
                         crossAxisAlignment: CrossAxisAlignment.stretch,
                         children: [
-                          Text(
-                            'OASSIS',
-                            textAlign: TextAlign.center,
-                            style: TextStyle(
-                              fontSize: compact ? 48 : 56,
-                              fontWeight: FontWeight.w900,
-                              letterSpacing: 1,
-                              height: 1.05,
-                              color: black,
+                          ClipRRect(
+                            borderRadius: BorderRadius.circular(28),
+                            child: OasisHeader(
+                              height: compact ? 150 : 230,
+                              child: Padding(
+                                padding: const EdgeInsets.only(top: 22),
+                                child: Column(
+                                  children: [
+                                    Text(
+                                      'OASSIS',
+                                      style: TextStyle(
+                                        fontSize: compact ? 44 : 52,
+                                        fontWeight: FontWeight.w900,
+                                        letterSpacing: 1,
+                                        height: 1.05,
+                                        color: AppColors.waterDeep,
+                                      ),
+                                    ),
+                                    const SizedBox(height: 4),
+                                    const Text(
+                                      'Campus Companion',
+                                      style: TextStyle(
+                                        fontSize: 18,
+                                        fontWeight: FontWeight.w600,
+                                        letterSpacing: 0.4,
+                                        color: AppColors.earth,
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
                             ),
                           ),
-                          const SizedBox(height: 5),
-                          const Text(
-                            'Campus Companion',
-                            textAlign: TextAlign.center,
-                            style: TextStyle(
-                              fontSize: 20,
-                              fontWeight: FontWeight.w300,
-                              letterSpacing: 0.4,
-                              color: black,
-                            ),
-                          ),
-                          SizedBox(height: compact ? 42 : 64),
+                          SizedBox(height: compact ? 28 : 40),
                           const Text(
                             'Welcome',
                             textAlign: TextAlign.center,
@@ -271,14 +281,6 @@ class _EntryScreenState extends State<EntryScreen> {
                             height: 58,
                             child: ElevatedButton(
                               onPressed: _isSigningIn ? null : _signIn,
-                              style: ElevatedButton.styleFrom(
-                                backgroundColor: buttonGray,
-                                foregroundColor: black,
-                                elevation: 0,
-                                shape: RoundedRectangleBorder(
-                                  borderRadius: BorderRadius.circular(10),
-                                ),
-                              ),
                               child: Text(
                                 _isSigningIn ? 'Signing in...' : 'Sign in',
                                 style: TextStyle(
@@ -295,7 +297,10 @@ class _EntryScreenState extends State<EntryScreen> {
                               child: Text(
                                 _loginError!,
                                 textAlign: TextAlign.center,
-                                style: const TextStyle(color: black),
+                                style: const TextStyle(
+                                  color: AppColors.error,
+                                  fontWeight: FontWeight.w600,
+                                ),
                               ),
                             ),
                           ],
@@ -304,16 +309,6 @@ class _EntryScreenState extends State<EntryScreen> {
                             height: 58,
                             child: OutlinedButton(
                               onPressed: _continueAsVisitor,
-                              style: OutlinedButton.styleFrom(
-                                foregroundColor: black,
-                                side: const BorderSide(
-                                  color: black,
-                                  width: 1.2,
-                                ),
-                                shape: RoundedRectangleBorder(
-                                  borderRadius: BorderRadius.circular(10),
-                                ),
-                              ),
                               child: const Text(
                                 'Continue as visitor',
                                 style: TextStyle(
@@ -345,36 +340,9 @@ class _EntryScreenState extends State<EntryScreen> {
       hintText: hint,
       errorText: errorText,
       errorMaxLines: 2,
-      errorStyle: const TextStyle(
-        color: black,
-        fontSize: 14,
-        fontWeight: FontWeight.w600,
-      ),
-      hintStyle: const TextStyle(fontSize: 18, color: Colors.black45),
-      filled: true,
-      fillColor: fieldGray,
+      hintStyle: const TextStyle(fontSize: 18, color: AppColors.inkMuted),
       suffixIcon: suffixIcon,
       contentPadding: const EdgeInsets.symmetric(horizontal: 20, vertical: 20),
-      border: OutlineInputBorder(
-        borderRadius: BorderRadius.circular(9),
-        borderSide: const BorderSide(color: borderGray),
-      ),
-      enabledBorder: OutlineInputBorder(
-        borderRadius: BorderRadius.circular(9),
-        borderSide: const BorderSide(color: borderGray),
-      ),
-      focusedBorder: OutlineInputBorder(
-        borderRadius: BorderRadius.circular(9),
-        borderSide: const BorderSide(color: black, width: 1.5),
-      ),
-      errorBorder: OutlineInputBorder(
-        borderRadius: BorderRadius.circular(9),
-        borderSide: const BorderSide(color: black, width: 1.5),
-      ),
-      focusedErrorBorder: OutlineInputBorder(
-        borderRadius: BorderRadius.circular(9),
-        borderSide: const BorderSide(color: black, width: 1.5),
-      ),
     );
   }
 }

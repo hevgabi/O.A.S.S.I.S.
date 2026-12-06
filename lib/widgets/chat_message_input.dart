@@ -1,5 +1,7 @@
 import 'package:flutter/material.dart';
 
+import '../theme/app_colors.dart';
+
 class ChatMessageInput extends StatelessWidget {
   const ChatMessageInput({
     super.key,
@@ -12,61 +14,59 @@ class ChatMessageInput extends StatelessWidget {
   final bool isSending;
 
   @override
-  Widget build(BuildContext context) => SafeArea(
-    top: false,
-    child: Padding(
-      padding: const EdgeInsets.fromLTRB(16, 12, 16, 12),
-      child: Row(
-        children: [
-          Expanded(
-            child: TextField(
-              controller: controller,
-              textInputAction: TextInputAction.send,
-              enabled: !isSending,
-              onSubmitted: (_) => onSend(),
-              style: const TextStyle(color: Colors.black, fontSize: 16),
-              decoration: InputDecoration(
-                hintText: 'Type a message',
-                hintStyle: const TextStyle(color: Colors.black54),
-                filled: true,
-                fillColor: Colors.white,
-                contentPadding: const EdgeInsets.symmetric(
-                  horizontal: 16,
-                  vertical: 14,
-                ),
-                enabledBorder: OutlineInputBorder(
-                  borderRadius: BorderRadius.circular(20),
-                  borderSide: const BorderSide(color: Color(0xFFBDBDBD)),
-                ),
-                focusedBorder: OutlineInputBorder(
-                  borderRadius: BorderRadius.circular(20),
-                  borderSide: const BorderSide(color: Colors.black, width: 1.5),
+  Widget build(BuildContext context) => Container(
+    decoration: const BoxDecoration(
+      color: AppColors.white,
+      border: Border(top: BorderSide(color: AppColors.line)),
+    ),
+    child: SafeArea(
+      top: false,
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(16, 12, 16, 12),
+        child: Row(
+          children: [
+            Expanded(
+              child: TextField(
+                controller: controller,
+                textInputAction: TextInputAction.send,
+                enabled: !isSending,
+                onSubmitted: (_) => onSend(),
+                style: const TextStyle(color: AppColors.ink, fontSize: 16),
+                decoration: InputDecoration(
+                  hintText: 'Type a message',
+                  fillColor: AppColors.background,
+                  contentPadding: const EdgeInsets.symmetric(
+                    horizontal: 18,
+                    vertical: 14,
+                  ),
+                  border: _pill(AppColors.line),
+                  enabledBorder: _pill(AppColors.line),
+                  disabledBorder: _pill(AppColors.line),
+                  focusedBorder: _pill(AppColors.water, 2),
                 ),
               ),
             ),
-          ),
-          const SizedBox(width: 8),
-          TextButton(
-            onPressed: isSending ? null : onSend,
-            style: TextButton.styleFrom(
-              backgroundColor: const Color(0xFFF0F0F0),
-              side: const BorderSide(color: Colors.black26),
-              shape: RoundedRectangleBorder(
-                borderRadius: BorderRadius.circular(18),
+            const SizedBox(width: 10),
+            ElevatedButton(
+              onPressed: isSending ? null : onSend,
+              style: ElevatedButton.styleFrom(
+                minimumSize: const Size(72, 48),
+                padding: const EdgeInsets.symmetric(horizontal: 20),
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(24),
+                ),
               ),
-              padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 14),
+              child: Text(isSending ? 'Sending...' : 'Send'),
             ),
-            child: Text(
-              isSending ? 'Sending...' : 'Send',
-              style: const TextStyle(
-                color: Colors.black,
-                fontSize: 14,
-                fontWeight: FontWeight.w600,
-              ),
-            ),
-          ),
-        ],
+          ],
+        ),
       ),
     ),
   );
+
+  static OutlineInputBorder _pill(Color color, [double width = 1.2]) =>
+      OutlineInputBorder(
+        borderRadius: BorderRadius.circular(24),
+        borderSide: BorderSide(color: color, width: width),
+      );
 }

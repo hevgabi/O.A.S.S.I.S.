@@ -1,4 +1,7 @@
 import 'package:flutter/material.dart';
+
+import '../theme/app_colors.dart';
+import 'oasis_header.dart';
 import 'response_feedback_controls.dart';
 
 class ChatMessageBubble extends StatelessWidget {
@@ -26,25 +29,37 @@ class ChatMessageBubble extends StatelessWidget {
   final VoidCallback? onEdit;
   final VoidCallback? onArchive;
 
+  static const _userRadius = BorderRadius.only(
+    topLeft: Radius.circular(20),
+    topRight: Radius.circular(20),
+    bottomLeft: Radius.circular(20),
+    bottomRight: Radius.circular(6),
+  );
+  static const _oassisRadius = BorderRadius.only(
+    topLeft: Radius.circular(6),
+    topRight: Radius.circular(20),
+    bottomLeft: Radius.circular(20),
+    bottomRight: Radius.circular(20),
+  );
+
   @override
   Widget build(BuildContext context) {
+    final maxWidth = MediaQuery.of(context).size.width * 0.74;
     if (isUser) {
       return Align(
         alignment: Alignment.centerRight,
         child: ConstrainedBox(
-          constraints: BoxConstraints(
-            maxWidth: MediaQuery.of(context).size.width * 0.72,
-          ),
+          constraints: BoxConstraints(maxWidth: maxWidth),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.end,
             children: [
-              _bubble(
-                isArchived ? 'This message was archived.' : text,
-                archived: isArchived,
-              ),
+              _userBubble(),
               if (isPending) ...[
                 const SizedBox(height: 4),
-                const Text('Sending...', style: TextStyle(fontSize: 12)),
+                const Text(
+                  'Sending...',
+                  style: TextStyle(fontSize: 12, color: AppColors.inkMuted),
+                ),
               ],
               if (isFailed) ...[
                 const SizedBox(height: 4),
@@ -60,6 +75,9 @@ class ChatMessageBubble extends StatelessWidget {
                   (onEdit != null || onArchive != null))
                 PopupMenuButton<_MessageAction>(
                   tooltip: 'Message options',
+                  iconSize: 20,
+                  padding: EdgeInsets.zero,
+                  icon: const Icon(Icons.more_horiz, color: AppColors.inkMuted),
                   onSelected: (action) {
                     if (action == _MessageAction.edit) onEdit?.call();
                     if (action == _MessageAction.archive) onArchive?.call();
@@ -85,24 +103,9 @@ class ChatMessageBubble extends StatelessWidget {
     return Row(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        Container(
-          width: 32,
-          height: 32,
-          margin: const EdgeInsets.only(right: 8, top: 2),
-          decoration: const BoxDecoration(
-            color: Color(0xFFE5E5E5),
-            shape: BoxShape.circle,
-          ),
-          child: const Center(
-            child: Text(
-              'O',
-              style: TextStyle(
-                color: Colors.black,
-                fontSize: 18,
-                fontWeight: FontWeight.w800,
-              ),
-            ),
-          ),
+        const Padding(
+          padding: EdgeInsets.only(right: 10, top: 2),
+          child: OasisAvatar(),
         ),
         Expanded(
           child: Column(
@@ -111,17 +114,16 @@ class ChatMessageBubble extends StatelessWidget {
               const Text(
                 'OASSIS',
                 style: TextStyle(
-                  color: Colors.black,
+                  color: AppColors.waterDeep,
                   fontSize: 12,
                   fontWeight: FontWeight.w800,
+                  letterSpacing: 0.6,
                 ),
               ),
               const SizedBox(height: 4),
               ConstrainedBox(
-                constraints: BoxConstraints(
-                  maxWidth: MediaQuery.of(context).size.width * 0.72,
-                ),
-                child: _bubble(text),
+                constraints: BoxConstraints(maxWidth: maxWidth),
+                child: _oassisBubble(),
               ),
               if (onFeedbackChanged != null) ...[
                 const SizedBox(height: 8),
@@ -137,19 +139,33 @@ class ChatMessageBubble extends StatelessWidget {
     );
   }
 
-  Widget _bubble(String value, {bool archived = false}) => Container(
+  Widget _userBubble() => Container(
     padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
     decoration: BoxDecoration(
-      color: archived ? const Color(0xFFF5F5F5) : const Color(0xFFE5E5E5),
-      borderRadius: BorderRadius.circular(12),
+      color: isArchived ? AppColors.neutralTint : AppColors.water,
+      borderRadius: _userRadius,
     ),
     child: Text(
-      value,
+      isArchived ? 'This message was archived.' : text,
       style: TextStyle(
-        color: Colors.black,
+        color: isArchived ? AppColors.inkMuted : AppColors.white,
         fontSize: 16,
-        fontStyle: archived ? FontStyle.italic : FontStyle.normal,
+        height: 1.35,
+        fontStyle: isArchived ? FontStyle.italic : FontStyle.normal,
       ),
+    ),
+  );
+
+  Widget _oassisBubble() => Container(
+    padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+    decoration: BoxDecoration(
+      color: AppColors.white,
+      borderRadius: _oassisRadius,
+      border: Border.all(color: AppColors.line),
+    ),
+    child: Text(
+      text,
+      style: const TextStyle(color: AppColors.ink, fontSize: 16, height: 1.35),
     ),
   );
 }

@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import '../../theme/app_colors.dart';
 
 import '../../app_routes.dart';
 import '../../models/interaction_log.dart';
@@ -17,8 +18,8 @@ class InteractionLogsScreen extends StatefulWidget {
 class _InteractionLogsScreenState extends State<InteractionLogsScreen> {
   late Future<List<InteractionLog>> _logsFuture;
 
-  static const Color _ink = Color(0xFF17333D);
-  static const Color _teal = Color(0xFF176B67);
+  static const Color _ink = AppColors.ink;
+  static const Color _teal = AppColors.water;
 
   @override
   void initState() {
@@ -57,7 +58,7 @@ class _InteractionLogsScreenState extends State<InteractionLogsScreen> {
             const SizedBox(height: 12),
             const Text(
               'Read-only audit record.',
-              style: TextStyle(color: Color(0xFF64747A), fontSize: 12),
+              style: TextStyle(color: AppColors.inkMuted, fontSize: 12),
             ),
           ],
         ),
@@ -94,7 +95,7 @@ class _InteractionLogsScreenState extends State<InteractionLogsScreen> {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      backgroundColor: const Color(0xFFFDFEFE),
+      backgroundColor: AppColors.background,
       appBar: AppBar(
         title: const Text('Interaction Logs'),
         titleTextStyle: const TextStyle(
@@ -102,7 +103,7 @@ class _InteractionLogsScreenState extends State<InteractionLogsScreen> {
           fontSize: 20,
           fontWeight: FontWeight.w700,
         ),
-        backgroundColor: const Color(0xFFFDFEFE),
+        backgroundColor: AppColors.background,
         elevation: 0,
         actions: [
           TextButton.icon(
@@ -172,7 +173,7 @@ class _InteractionLogsScreenState extends State<InteractionLogsScreen> {
     elevation: 0,
     color: Colors.white,
     shape: RoundedRectangleBorder(
-      side: const BorderSide(color: Color(0xFFD8DFDF)),
+      side: const BorderSide(color: AppColors.line),
       borderRadius: BorderRadius.circular(12),
     ),
     child: Padding(
@@ -191,13 +192,13 @@ class _InteractionLogsScreenState extends State<InteractionLogsScreen> {
           const SizedBox(height: 7),
           Text(
             '${log.sourceLabel} · ${_formatDate(log.recordedAt)}',
-            style: const TextStyle(color: Color(0xFF64747A), fontSize: 13),
+            style: const TextStyle(color: AppColors.inkMuted, fontSize: 13),
           ),
           if (log.studentIdentity != null) ...[
             const SizedBox(height: 4),
             Text(
               'Student: ${log.studentIdentity}',
-              style: const TextStyle(color: Color(0xFF64747A), fontSize: 13),
+              style: const TextStyle(color: AppColors.inkMuted, fontSize: 13),
             ),
           ],
           const SizedBox(height: 8),
@@ -217,7 +218,7 @@ class _InteractionLogsScreenState extends State<InteractionLogsScreen> {
   Widget _sampleNotice() => Container(
     padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 9),
     decoration: BoxDecoration(
-      color: const Color(0xFFEAF3F1),
+      color: AppColors.waterTint,
       borderRadius: BorderRadius.circular(8),
     ),
     child: const Row(
@@ -226,7 +227,7 @@ class _InteractionLogsScreenState extends State<InteractionLogsScreen> {
         SizedBox(width: 7),
         Expanded(
           child: Text(
-            'Read-only audit view. Visitor entries stay anonymous; this prototype shows local sample records only.',
+            'Read-only audit view. Visitor entries stay anonymous. Shows the 50 most recent records.',
             style: TextStyle(color: _ink, fontSize: 12),
           ),
         ),

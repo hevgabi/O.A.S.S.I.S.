@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import '../theme/app_colors.dart';
 
 import '../app_routes.dart';
 import '../models/app_user.dart';
@@ -74,13 +75,7 @@ class _ActivateAccountScreenState extends State<ActivateAccountScreen> {
   }
 
   InputDecoration _decoration(String hint, {Widget? suffixIcon}) =>
-      InputDecoration(
-        hintText: hint,
-        filled: true,
-        fillColor: const Color(0xFFEEEEEE),
-        suffixIcon: suffixIcon,
-        border: OutlineInputBorder(borderRadius: BorderRadius.circular(9)),
-      );
+      InputDecoration(hintText: hint, suffixIcon: suffixIcon);
 
   @override
   Widget build(BuildContext context) => Scaffold(
@@ -132,7 +127,7 @@ class _ActivateAccountScreenState extends State<ActivateAccountScreen> {
                 ),
                 if (_error != null) ...[
                   const SizedBox(height: 12),
-                  Text(_error!, style: const TextStyle(color: Colors.red)),
+                  Text(_error!, style: const TextStyle(color: AppColors.error)),
                 ],
                 const SizedBox(height: 24),
                 ElevatedButton(
@@ -150,7 +145,7 @@ class _ActivateAccountScreenState extends State<ActivateAccountScreen> {
                 const Text(
                   'Demo account: provisioned@mail.com\nDemo code: OASSIS-123',
                   textAlign: TextAlign.center,
-                  style: TextStyle(color: Colors.black54),
+                  style: TextStyle(color: AppColors.inkMuted),
                 ),
               ],
             ),

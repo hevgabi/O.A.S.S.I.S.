@@ -59,6 +59,13 @@ flutter:
   # the material Icons class.
   uses-material-design: true
 
+  # Plus Jakarta Sans (SIL OFL 1.1, see assets/fonts/PlusJakartaSans-OFL.txt).
+  # One variable font file covers weights 200-800.
+  fonts:
+    - family: PlusJakartaSans
+      fonts:
+        - asset: assets/fonts/PlusJakartaSans.ttf
+
   # To add assets to your application, add an assets section, like this:
   # assets:
   #   - images/a_dot_burr.jpeg

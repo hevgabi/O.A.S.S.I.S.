@@ -1,18 +1,19 @@
 import 'package:flutter/material.dart';
+import 'app_colors.dart';
 
 /// Shared UI values for the Entry, Splash, and Visitor Chat screens.
-/// Black and white direction only: no colored accents.
+/// Water blue, sand brown, and white palette (see app_colors.dart).
 class UiConstants {
   UiConstants._();
 
   // Colors
-  static const Color black = Colors.black;
-  static const Color fieldGray = Color(0xFFEEEEEE);
-  static const Color bubbleGray = Color(0xFFEEEEEE);
-  static const Color buttonGray = Color(0xFFC4C4C4);
-  static const Color lightButtonGray = Color(0xFFE0E0E0);
-  static const Color borderGray = Color(0xFF666666);
-  static const Color mutedText = Colors.black54;
+  static const Color black = AppColors.ink;
+  static const Color fieldGray = AppColors.white;
+  static const Color bubbleGray = AppColors.sandSoft;
+  static const Color buttonGray = AppColors.water;
+  static const Color lightButtonGray = AppColors.waterTint;
+  static const Color borderGray = AppColors.line;
+  static const Color mutedText = AppColors.inkMuted;
 
   // Spacing
   static const double screenPadding = 20;
@@ -45,33 +46,12 @@ class UiConstants {
   static const double maxFormWidth = 440;
   static const double maxChatWidth = 600;
 
-  static OutlineInputBorder _border(Color color, double width) {
-    return OutlineInputBorder(
-      borderRadius: BorderRadius.circular(radius),
-      borderSide: BorderSide(color: color, width: width),
-    );
-  }
-
-  /// Shared text field look for Entry and Visitor Chat.
+  /// Shared text field look. Colors and borders come from the app theme.
   static InputDecoration inputDecoration(String hint, {String? errorText}) {
     return InputDecoration(
       hintText: hint,
       errorText: errorText,
       errorMaxLines: 2,
-      errorStyle: const TextStyle(
-        color: black,
-        fontSize: 14,
-        fontWeight: FontWeight.w600,
-      ),
-      hintStyle: const TextStyle(fontSize: labelSize, color: Colors.black45),
-      filled: true,
-      fillColor: fieldGray,
-      contentPadding: const EdgeInsets.symmetric(horizontal: 20, vertical: 18),
-      border: _border(borderGray, borderWidth),
-      enabledBorder: _border(borderGray, borderWidth),
-      focusedBorder: _border(black, focusedBorderWidth),
-      errorBorder: _border(black, focusedBorderWidth),
-      focusedErrorBorder: _border(black, focusedBorderWidth),
     );
   }
 }

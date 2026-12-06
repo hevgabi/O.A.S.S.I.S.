@@ -1,4 +1,6 @@
 import 'package:flutter/material.dart';
+import '../theme/app_colors.dart';
+import '../widgets/oasis_header.dart';
 
 import '../app_routes.dart';
 
@@ -49,40 +51,50 @@ class _SplashScreenState extends State<SplashScreen>
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      backgroundColor: Colors.white,
-      body: Center(
-        child: FadeTransition(
-          opacity: _fade,
-          child: ScaleTransition(
-            scale: _scale,
-            child: const Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Text(
-                  'OASSIS',
-                  style: TextStyle(
-                    fontSize: 56,
-                    fontWeight: FontWeight.w900,
-                    letterSpacing: 2,
-                    color: Colors.black,
+      backgroundColor: AppColors.background,
+      body: Column(
+        children: [
+          Expanded(
+            child: Center(
+              child: FadeTransition(
+                opacity: _fade,
+                child: ScaleTransition(
+                  scale: _scale,
+                  child: const Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Text(
+                        'OASSIS',
+                        style: TextStyle(
+                          fontSize: 56,
+                          fontWeight: FontWeight.w900,
+                          letterSpacing: 2,
+                          color: AppColors.waterDeep,
+                        ),
+                      ),
+                      SizedBox(height: 8),
+                      Text(
+                        'Campus Companion',
+                        style: TextStyle(
+                          fontSize: 20,
+                          fontWeight: FontWeight.w500,
+                          letterSpacing: 1.5,
+                          color: AppColors.earth,
+                        ),
+                      ),
+                      SizedBox(height: 30),
+                      CircularProgressIndicator(
+                        color: AppColors.water,
+                        strokeWidth: 2.5,
+                      ),
+                    ],
                   ),
                 ),
-                SizedBox(height: 8),
-                Text(
-                  'Campus Companion',
-                  style: TextStyle(
-                    fontSize: 20,
-                    fontWeight: FontWeight.w300,
-                    letterSpacing: 1.5,
-                    color: Colors.black87,
-                  ),
-                ),
-                SizedBox(height: 30),
-                CircularProgressIndicator(color: Colors.black, strokeWidth: 2),
-              ],
+              ),
             ),
           ),
-        ),
+          const OasisHeader(height: 200, child: SizedBox.shrink()),
+        ],
       ),
     );
   }
