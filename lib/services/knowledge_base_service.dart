@@ -1,6 +1,21 @@
+import 'dart:typed_data';
+
 import 'package:supabase_flutter/supabase_flutter.dart';
 
 import '../models/knowledge_entry.dart';
+
+/// An official file an Admin uploaded. [status] is processing, ready or failed.
+/// It is read in [totalParts] parts (null until counted).
+typedef KnowledgeDocument = ({
+  String id,
+  String fileName,
+  String status,
+  int entryCount,
+  String? error,
+  DateTime uploadedAt,
+  int partsDone,
+  int? totalParts,
+});
 
 /// Admin knowledge-base CRUD. The in-memory store is retained only for widget
 /// tests and runs where Supabase has not been configured.
@@ -174,6 +189,75 @@ class KnowledgeBaseService {
     final index = _entries.indexWhere((entry) => entry.id == id);
     if (index == -1) throw StateError('Knowledge entry no longer exists.');
     _entries.removeAt(index);
+  }
+
+  final List<KnowledgeDocument> _documents = [];
+
+  Future<List<KnowledgeDocument>> getDocuments() async {
+    final client = _client;
+    if (client == null) return List.unmodifiable(_documents);
+    final rows = await client
+        .from('knowledge_documents')
+        .select()
+        .order('uploaded_at', ascending: false);
+    return [
+      for (final row in rows)
+        (
+          id: row['document_id'] as String,
+          fileName: row['file_name'] as String,
+          status: row['status'] as String,
+          entryCount: row['entry_count'] as int,
+          error: row['error_message'] as String?,
+          uploadedAt: DateTime.parse(row['uploaded_at'] as String),
+          partsDone: row['parts_done'] as int,
+          totalParts: row['total_parts'] as int?,
+        ),
+    ];
+  }
+
+  /// Uploads the file to the private knowledge-files bucket, then asks the
+  /// ingest-document Edge Function to read it once and save draft entries.
+  /// Returns while the file is still being read.
+  Future<void> uploadDocument(String fileName, Uint8List bytes) async {
+    final client = _client;
+    if (client == null) {
+      _documents.insert(0, (
+        id: 'doc-${_documents.length + 1}',
+        fileName: fileName,
+        status: 'ready',
+        entryCount: 0,
+        error: null,
+        uploadedAt: DateTime.now().toUtc(),
+        partsDone: 1,
+        totalParts: 1,
+      ));
+      return;
+    }
+    final safeName = fileName.replaceAll(RegExp(r'[^\w.\-]+'), '_');
+    final path = '${DateTime.now().microsecondsSinceEpoch}/$safeName';
+    await client.storage.from('knowledge-files').uploadBinary(path, bytes);
+    await client.functions.invoke(
+      'ingest-document',
+      body: {'file_name': fileName, 'storage_path': path},
+    );
+  }
+
+  /// Deletes the file record, every entry made from it, and the stored file.
+  Future<void> deleteDocument(String id) async {
+    final client = _client;
+    if (client == null) {
+      _documents.removeWhere((d) => d.id == id);
+      return;
+    }
+    final row = await client
+        .from('knowledge_documents')
+        .delete()
+        .eq('document_id', id)
+        .select('storage_path')
+        .single();
+    await client.storage.from('knowledge-files').remove([
+      row['storage_path'] as String,
+    ]);
   }
 
   KnowledgeEntry _entryFromRow(Map<String, dynamic> row) => KnowledgeEntry(

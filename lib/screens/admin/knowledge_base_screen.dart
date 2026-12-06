@@ -5,8 +5,10 @@ import '../../app_routes.dart';
 import '../../models/knowledge_entry.dart';
 import '../../services/auth_service.dart';
 import '../../services/knowledge_base_service.dart';
+import 'documents_screen.dart';
 import 'interaction_logs_screen.dart';
 import 'knowledge_entry_editor.dart';
+import 'students_screen.dart';
 import 'unanswered_inquiries_screen.dart';
 
 class KnowledgeBaseScreen extends StatefulWidget {
@@ -34,6 +36,13 @@ class _KnowledgeBaseScreenState extends State<KnowledgeBaseScreen> {
   void dispose() {
     _search.dispose();
     super.dispose();
+  }
+
+  Future<void> _openDocuments() async {
+    await Navigator.of(context).push(
+      MaterialPageRoute<void>(builder: (_) => const DocumentsScreen()),
+    );
+    if (mounted) setState(_loadEntries);
   }
 
   void _loadEntries() {
@@ -118,6 +127,7 @@ class _KnowledgeBaseScreenState extends State<KnowledgeBaseScreen> {
     final page = switch (index) {
       1 => const UnansweredInquiriesScreen(),
       2 => const InteractionLogsScreen(),
+      3 => const StudentsScreen(),
       _ => null,
     };
     if (page != null) {
@@ -184,6 +194,12 @@ class _KnowledgeBaseScreenState extends State<KnowledgeBaseScreen> {
                 icon: const Icon(Icons.add),
                 label: const Text('Add entry'),
               ),
+              const SizedBox(height: 10),
+              OutlinedButton.icon(
+                onPressed: _openDocuments,
+                icon: const Icon(Icons.upload_file),
+                label: const Text('Official files'),
+              ),
               const SizedBox(height: 16),
               TextField(
                 controller: _search,
@@ -242,23 +258,7 @@ class _KnowledgeBaseScreenState extends State<KnowledgeBaseScreen> {
       bottomNavigationBar: NavigationBar(
         selectedIndex: 0,
         onDestinationSelected: _navigateTo,
-        destinations: const [
-          NavigationDestination(
-            icon: Icon(Icons.menu_book_outlined),
-            selectedIcon: Icon(Icons.menu_book),
-            label: 'Knowledge Base',
-          ),
-          NavigationDestination(
-            icon: Icon(Icons.help_outline),
-            selectedIcon: Icon(Icons.help),
-            label: 'Unanswered',
-          ),
-          NavigationDestination(
-            icon: Icon(Icons.receipt_long_outlined),
-            selectedIcon: Icon(Icons.receipt_long),
-            label: 'Logs',
-          ),
-        ],
+        destinations: adminDestinations,
       ),
     );
   }

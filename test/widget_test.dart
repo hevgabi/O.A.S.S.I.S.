@@ -5,6 +5,7 @@ import 'package:oassis_app/app_routes.dart';
 import 'package:oassis_app/main.dart';
 import 'package:oassis_app/models/app_user.dart';
 import 'package:oassis_app/models/response_feedback.dart';
+import 'package:oassis_app/services/admin_service.dart';
 import 'package:oassis_app/services/auth_service.dart';
 import 'package:oassis_app/services/chat_service.dart';
 
@@ -112,6 +113,37 @@ void main() {
       AuthService.instance.signOut();
     },
   );
+
+  test('a demo Admin code activates a new Student once', () async {
+    AuthService.instance.signOut();
+    final issued = await AdminService.instance.issueActivationCode(
+      ' Code@Mail.com ',
+    );
+    expect(issued.email, 'code@mail.com');
+    expect(issued.code, matches(RegExp(r'^[A-Z2-9]{4}-[A-Z2-9]{4}$')));
+
+    final wrong = await AuthService.instance.activateStudent(
+      email: 'code@mail.com',
+      activationCode: 'AAAA-AAAA',
+      password: 'new-password',
+    );
+    expect(wrong.failure, AuthFailure.invalidActivationCode);
+
+    final activated = await AuthService.instance.activateStudent(
+      email: 'code@mail.com',
+      activationCode: issued.code.toLowerCase(),
+      password: 'new-password',
+    );
+    expect(activated.isSuccess, isTrue);
+
+    final reused = await AuthService.instance.activateStudent(
+      email: 'code@mail.com',
+      activationCode: issued.code,
+      password: 'other-password',
+    );
+    expect(reused.failure, AuthFailure.invalidActivationCode);
+    AuthService.instance.signOut();
+  });
 
   test(
     'provisioned Students are directed to activation before sign-in',
@@ -334,5 +366,24 @@ void main() {
     expect(find.text('Contact:'), findsNothing);
     expect(find.text('Edit'), findsNothing);
     expect(find.text('Delete'), findsNothing);
+
+    await tester.tap(find.text('Students').last);
+    await tester.pumpAndSettle();
+    expect(find.text('provisioned@mail.com'), findsOneWidget);
+    await tester.enterText(find.byType(TextField), 'student@mail.com');
+    await tester.tap(find.text('Generate code'));
+    await tester.pumpAndSettle();
+    expect(
+      find.text('This account is already active or is not a Student.'),
+      findsOneWidget,
+    );
+    await tester.enterText(find.byType(TextField), 'widget@mail.com');
+    await tester.tap(find.text('Generate code'));
+    await tester.pumpAndSettle();
+    expect(find.text('Activation code'), findsOneWidget);
+    expect(find.text('For widget@mail.com'), findsOneWidget);
+    await tester.tap(find.text('Done'));
+    await tester.pumpAndSettle();
+    expect(find.text('widget@mail.com'), findsOneWidget);
   });
 }

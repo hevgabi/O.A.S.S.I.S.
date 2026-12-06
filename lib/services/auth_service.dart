@@ -90,6 +90,9 @@ class DemoAuthBackend implements AuthBackend {
     return AuthResult.success(account.toUser(normalizedEmail));
   }
 
+  /// Codes issued by the demo AdminService, by email, without the dash.
+  static final Map<String, String> issuedCodes = {};
+
   @override
   Future<AuthResult> activateStudent({
     required String email,
@@ -97,8 +100,20 @@ class DemoAuthBackend implements AuthBackend {
     required String password,
   }) async {
     final normalizedEmail = email.trim().toLowerCase();
-    final account = _accounts[normalizedEmail];
-    if (account == null || activationCode != 'OASSIS-123') {
+    final issued = issuedCodes[normalizedEmail];
+    final code = activationCode.trim().toUpperCase().replaceAll('-', '');
+    final codeMatches = activationCode == 'OASSIS-123' || code == issued;
+    final account = issued == null
+        ? _accounts[normalizedEmail]
+        : _accounts.putIfAbsent(
+            normalizedEmail,
+            () => _DemoAccount(
+              id: 'demo-$normalizedEmail',
+              role: AppUserRole.student,
+              status: AccountStatus.provisioned,
+            ),
+          );
+    if (account == null || !codeMatches) {
       return const AuthResult.failure(AuthFailure.invalidActivationCode);
     }
     if (account.status == AccountStatus.disabled) {
@@ -111,6 +126,7 @@ class DemoAuthBackend implements AuthBackend {
     account
       ..password = password
       ..status = AccountStatus.active;
+    issuedCodes.remove(normalizedEmail);
     return AuthResult.success(account.toUser(normalizedEmail));
   }
 
@@ -140,17 +156,19 @@ class SupabaseAuthBackend implements AuthBackend {
       if (response.user == null) {
         return const AuthResult.failure(AuthFailure.invalidCredentials);
       }
-      await _activateIfProvisioned();
       return AuthResult.success(await _getProfile());
     } on AuthException {
       return const AuthResult.failure(AuthFailure.invalidCredentials);
     } on PostgrestException catch (error) {
+      await _client.auth.signOut();
       return AuthResult.failure(_failureFor(error), email: email.trim());
     } catch (_) {
       return const AuthResult.failure(AuthFailure.network);
     }
   }
 
+  /// Checks the Admin-issued code in the activate-student Edge Function, which
+  /// creates the Auth account with [password], then signs the Student in.
   @override
   Future<AuthResult> activateStudent({
     required String email,
@@ -158,16 +176,24 @@ class SupabaseAuthBackend implements AuthBackend {
     required String password,
   }) async {
     try {
-      if (_client.auth.currentSession == null) {
-        return const AuthResult.failure(AuthFailure.signedOut);
-      }
-      await _activateIfProvisioned();
-      return AuthResult.success(await _getProfile());
-    } on PostgrestException catch (error) {
-      return AuthResult.failure(_failureFor(error), email: email.trim());
+      await _client.functions.invoke(
+        'activate-student',
+        body: {
+          'email': email.trim(),
+          'code': activationCode.trim(),
+          'password': password,
+        },
+      );
+    } on FunctionException catch (error) {
+      return AuthResult.failure(
+        error.status == 400
+            ? AuthFailure.invalidActivationCode
+            : AuthFailure.backend,
+      );
     } catch (_) {
       return const AuthResult.failure(AuthFailure.network);
     }
+    return signIn(email: email, password: password);
   }
 
   @override
@@ -182,14 +208,6 @@ class SupabaseAuthBackend implements AuthBackend {
 
   @override
   Future<void> signOut() => _client.auth.signOut();
-
-  Future<void> _activateIfProvisioned() async {
-    try {
-      await _client.rpc('activate_my_account');
-    } on PostgrestException catch (error) {
-      if (error.code != 'P0002') rethrow;
-    }
-  }
 
   Future<AppUser> _getProfile() async {
     final response = await _client.rpc('get_my_profile');

@@ -9,6 +9,7 @@ import '../../services/auth_service.dart';
 import '../../services/knowledge_base_service.dart';
 import 'interaction_logs_screen.dart';
 import 'knowledge_base_screen.dart';
+import 'students_screen.dart';
 import 'knowledge_entry_editor.dart';
 
 class UnansweredInquiriesScreen extends StatefulWidget {
@@ -142,6 +143,7 @@ class _UnansweredInquiriesScreenState extends State<UnansweredInquiriesScreen> {
     final page = switch (index) {
       0 => const KnowledgeBaseScreen(),
       2 => const InteractionLogsScreen(),
+      3 => const StudentsScreen(),
       _ => null,
     };
     if (page != null) {
@@ -215,23 +217,7 @@ class _UnansweredInquiriesScreenState extends State<UnansweredInquiriesScreen> {
       bottomNavigationBar: NavigationBar(
         selectedIndex: 1,
         onDestinationSelected: _navigateTo,
-        destinations: const [
-          NavigationDestination(
-            icon: Icon(Icons.menu_book_outlined),
-            selectedIcon: Icon(Icons.menu_book),
-            label: 'Knowledge Base',
-          ),
-          NavigationDestination(
-            icon: Icon(Icons.help_outline),
-            selectedIcon: Icon(Icons.help),
-            label: 'Unanswered',
-          ),
-          NavigationDestination(
-            icon: Icon(Icons.receipt_long_outlined),
-            selectedIcon: Icon(Icons.receipt_long),
-            label: 'Logs',
-          ),
-        ],
+        destinations: adminDestinations,
       ),
     );
   }

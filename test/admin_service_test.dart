@@ -1,3 +1,5 @@
+import 'dart:typed_data';
+
 import 'package:flutter_test/flutter_test.dart';
 import 'package:oassis_app/models/knowledge_entry.dart';
 import 'package:oassis_app/services/knowledge_base_service.dart';
@@ -78,4 +80,14 @@ void main() {
       expect((await service.getPublishedEntries()).single.id, entry.id);
     },
   );
+
+  test('demo documents can be uploaded, listed and deleted', () async {
+    final service = KnowledgeBaseService.forTesting();
+    await service.uploadDocument('Handbook.pdf', Uint8List.fromList([1, 2, 3]));
+    final documents = await service.getDocuments();
+    expect(documents.single.fileName, 'Handbook.pdf');
+    expect(documents.single.status, 'ready');
+    await service.deleteDocument(documents.single.id);
+    expect(await service.getDocuments(), isEmpty);
+  });
 }
