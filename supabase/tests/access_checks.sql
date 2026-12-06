@@ -102,6 +102,10 @@ select pg_temp.chk('chat_sessions: only one open session per conversation', 'pos
   'error', null, 'duplicate key',
   $s$insert into public.chat_sessions (conversation_id) values ('00000000-0000-4000-8000-0000000000c1')$s$);
 
+select pg_temp.chk('knowledge: category limited to the fixed list', 'postgres', null,
+  $s$insert into public.knowledge_entries (created_by_profile_id, title, content, category) values ('00000000-0000-4000-8000-0000000000a1','T','C','sports')$s$,
+  'error', null, 'check constraint');
+
 -- ===================== 2. ACTIVE STUDENT (student@mail.com) =====================
 select pg_temp.chk('student: sees only own conversation', 'authenticated', 'student@mail.com',
   $s$select * from public.conversations$s$, 'rows', 1);
@@ -271,6 +275,28 @@ select pg_temp.chk('admin: unanswered list returns all rows', 'authenticated', '
 select pg_temp.chk('admin: log list paginates', 'authenticated', 'admin@mail.com',
   $s$select * from public.admin_get_interaction_logs(1)$s$, 'rows', 1);
 
+select pg_temp.chk('admin: publishing records the approving Admin', 'authenticated', 'admin@mail.com',
+  $s$with u as (update public.knowledge_entries set publication_status='published' where entry_id='00000000-0000-4000-8000-0000000000f2' returning approved_by_profile_id, approved_at)
+     select 1 from u where approved_by_profile_id='00000000-0000-4000-8000-0000000000a1' and approved_at is not null$s$, 'rows', 1);
+select pg_temp.chk('admin: unpublishing clears the approval', 'authenticated', 'admin@mail.com',
+  $s$with u as (update public.knowledge_entries set publication_status='draft' where entry_id='00000000-0000-4000-8000-0000000000f2' returning approved_by_profile_id)
+     select 1 from u where approved_by_profile_id is null$s$, 'rows', 1, null,
+  $s$update public.knowledge_entries set publication_status='published' where entry_id='00000000-0000-4000-8000-0000000000f2'$s$);
+select pg_temp.chk('admin: can set category, office and valid_until', 'authenticated', 'admin@mail.com',
+  $s$update public.knowledge_entries set category='fees', office='Cashier', valid_until='2030-01-01' where entry_id='00000000-0000-4000-8000-0000000000f3'$s$, 'rows', 1);
+select pg_temp.chk('admin: cannot set approved_by directly', 'authenticated', 'admin@mail.com',
+  $s$update public.knowledge_entries set approved_by_profile_id='00000000-0000-4000-8000-0000000000a1' where entry_id='00000000-0000-4000-8000-0000000000f3'$s$, 'error', null, 'permission denied');
+select pg_temp.chk('admin: can resolve an inquiry with an entry', 'authenticated', 'admin@mail.com',
+  $s$select public.admin_resolve_inquiry('00000000-0000-4000-8000-000000000a11', '00000000-0000-4000-8000-0000000000f1')$s$, 'ok');
+select pg_temp.chk('admin: resolved inquiries leave the unanswered list', 'authenticated', 'admin@mail.com',
+  $s$select * from public.admin_get_unanswered_inquiries()$s$, 'rows', 1, null,
+  $s$update public.unanswered_inquiries set resolved_at=now() where inquiry_id='00000000-0000-4000-8000-000000000a11'$s$);
+select pg_temp.chk('admin: resolving twice is rejected', 'authenticated', 'admin@mail.com',
+  $s$select public.admin_resolve_inquiry('00000000-0000-4000-8000-000000000a11')$s$, 'error', null, 'not_found',
+  $s$update public.unanswered_inquiries set resolved_at=now() where inquiry_id='00000000-0000-4000-8000-000000000a11'$s$);
+select pg_temp.chk('student: cannot resolve inquiries', 'authenticated', 'student@mail.com',
+  $s$select public.admin_resolve_inquiry('00000000-0000-4000-8000-000000000a11')$s$, 'error', null, 'forbidden');
+
 -- ===================== 5. VISITOR (anon, no profile) =====================
 select pg_temp.chk('visitor: no access to profiles', 'anon', null,
   $s$select * from public.profiles$s$, 'error', null, 'permission denied');
@@ -286,6 +312,11 @@ select pg_temp.chk('visitor: can read published knowledge only', 'anon', null,
   $s$select * from public.get_published_knowledge()$s$, 'rows', 1);
 select pg_temp.chk('visitor: knowledge search works', 'anon', null,
   $s$select * from public.get_published_knowledge('enrollment')$s$, 'rows', 1);
+select pg_temp.chk('visitor: expired entries are not retrievable', 'anon', null,
+  $s$select * from public.get_published_knowledge()$s$, 'rows', 0, null,
+  $s$update public.knowledge_entries set valid_until=current_date - 1 where entry_id='00000000-0000-4000-8000-0000000000f1'$s$);
+select pg_temp.chk('visitor: cannot resolve inquiries', 'anon', null,
+  $s$select public.admin_resolve_inquiry('00000000-0000-4000-8000-000000000a11')$s$, 'error', null, 'permission denied');
 select pg_temp.chk('visitor: can log an answered question', 'anon', null,
   $s$select public.log_visitor_question('Where is the registrar?', true)$s$, 'ok');
 select pg_temp.chk('visitor: unanswered question stored with NULL message_id', 'postgres', null,

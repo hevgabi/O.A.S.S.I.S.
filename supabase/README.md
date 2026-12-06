@@ -9,10 +9,10 @@ indexes, extra checks) is additive and listed under "Decisions".
 
 ```
 supabase/
-  migrations/      10 ordered SQL files (apply in filename order)
+  migrations/      11 ordered SQL files (apply in filename order)
   rollback/        rollback_all.sql (reverse order, dev only)
   seed.sql         development data for every role
-  tests/           access_checks.sql (112 PASS/FAIL checks, self-cleaning)
+  tests/           access_checks.sql (123 PASS/FAIL checks, self-cleaning)
   all_in_one_dev_setup.sql   generated: rollback + migrations + seed
 docs/backend_service_contracts.md   what other members call
 env.example.json                    variable names only (no secrets)
@@ -32,6 +32,7 @@ env.example.json                    variable names only (no secrets)
 | 8 | `..._chat_sessions.sql` | `chat_sessions` |
 | 9 | `..._access_rules.sql` | identity helpers, Row Level Security, grants |
 | 10 | `..._service_functions.sql` | the callable backend functions |
+| 11 | `..._entry_details_and_resolution.sql` | entry `category`, `office`, `valid_until`, approval stamp; inquiry `resolved_at` / `resolved_entry_id`; `admin_resolve_inquiry` |
 
 ## Environment variable names (values never go in Git)
 
@@ -104,7 +105,10 @@ target validation, role limits, nullable Visitor `message_id`, soft archive,
 published-only retrieval, one-hour inactivity, and access-denied cases for
 Student, Admin, Visitor, disabled and provisioned accounts.
 
-* **Verified here:** 112/112 pass on PostgreSQL 16 with Supabase's
+* **Migration 11 (2026-12-06):** its 11 new checks were run on Oassis-1 inside a
+  rolled-back transaction and pass (two differ only because live data is not
+  the seed). The full 123-check suite has not been rerun on a clean database.
+* **Verified here (migrations 1-10):** 112/112 pass on PostgreSQL 16 with Supabase's
   `anon` / `authenticated` / `service_role` roles and `auth.jwt()` emulated.
   The suite was mutation-checked (deliberately broken rules make it fail), and
   the upgrade path (prototype schema → rollback → migrations → seed → checks)
@@ -157,6 +161,6 @@ Student, Admin, Visitor, disabled and provisioned accounts.
 | 10 | Seed data for each role | Done |
 | 11 | Least-privilege rules | Done (RLS + column grants) |
 | 12 | Service contracts | Done (`docs/backend_service_contracts.md`) |
-| 13 | Test queries | Done (112 checks) |
+| 13 | Test queries | Done (123 checks) |
 | 14 | Backend README | Done (this file) |
 | 15 | Clean-DB run with results | Verified on emulated Postgres; **run on the real dev project and report** |

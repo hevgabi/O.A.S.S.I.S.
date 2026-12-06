@@ -66,18 +66,19 @@ content, sent_at, edited_at, archived_at`.
 
 | Operation | Call | Returns |
 |-----------|------|---------|
-| Published knowledge | `rpc('get_published_knowledge', {p_search?, p_limit?})` | `entry_id, title, content, updated_at`; **published entries only**; `p_search` is a case-insensitive substring match on title/content; `p_limit` default 20, max 100 |
+| Published knowledge | `rpc('get_published_knowledge', {p_search?, p_limit?})` | `entry_id, title, content, category, office, updated_at`; **published, unexpired entries only** (`valid_until` null or today or later); `p_search` is a case-insensitive substring match on title/content; `p_limit` default 20, max 100 |
 
 ## Admin (role `admin`, active)
 
 | Operation | Call | Returns / rules |
 |-----------|------|-----------------|
 | List all entries | `from('knowledge_entries').select()` | all statuses |
-| Create entry | `from('knowledge_entries').insert({'title','content','publication_status'})` | `publication_status`: `draft` (default), `pending_approval`, `published`. Creator is set to the signed-in Admin automatically |
-| Update entry | `from('knowledge_entries').update({...}).eq('entry_id', id)` | only `title`, `content`, `publication_status` are writable |
+| Create entry | `from('knowledge_entries').insert({'title','content','publication_status','category','office','valid_until'})` | `publication_status`: `draft` (default), `pending_approval`, `published`. `category`: `enrollment`, `registrar`, `fees`, `schedules`, `offices`, `student_services`, `events`, `general` (default). `office` and `valid_until` (date) are optional. Creator is set to the signed-in Admin automatically; publishing sets `approved_by_profile_id` and `approved_at` |
+| Update entry | `from('knowledge_entries').update({...}).eq('entry_id', id)` | only `title`, `content`, `publication_status`, `category`, `office`, `valid_until` are writable; the approval stamp is set by the database |
 | Delete entry | `from('knowledge_entries').delete().eq('entry_id', id)` | |
 | Interaction logs | `rpc('admin_get_interaction_logs', {p_limit?, p_before_recorded_at?})` | `log_id, question_text, recorded_at, source ('student'\|'visitor'), student_email, message_id`; newest first; limit default 50, max 200; page with the last `recorded_at` |
-| Unanswered inquiries | `rpc('admin_get_unanswered_inquiries', {p_limit?, p_before_recorded_at?})` | `inquiry_id, inquiry_text, recorded_at, source, student_email, message_id` |
+| Unanswered inquiries | `rpc('admin_get_unanswered_inquiries', {p_limit?, p_before_recorded_at?})` | `inquiry_id, inquiry_text, recorded_at, source, student_email, message_id`; **open (unresolved) inquiries only** |
+| Resolve inquiry | `rpc('admin_resolve_inquiry', {p_inquiry_id, p_entry_id?})` | marks an open inquiry resolved, optionally linked to the entry that answers it; `not_found` if already resolved or the entry does not exist |
 
 Logs are **read-only audit data**: no Admin or Student can edit or delete them.
 Admins cannot read Student conversations or messages.

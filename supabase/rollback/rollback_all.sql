@@ -6,6 +6,9 @@
 -- Earlier prototype trigger on auth.users (safe if it does not exist)
 drop trigger if exists on_auth_user_created on auth.users;
 
+-- Migration 11 (entry details and inquiry resolution; columns go with the tables)
+drop function if exists public.admin_resolve_inquiry(uuid, uuid);
+
 -- Migration 10 (service functions)
 drop function if exists public.record_unanswered_for_message(uuid);
 drop function if exists public.record_oassis_response(uuid, text);
@@ -37,6 +40,7 @@ drop table if exists public.profiles             cascade;
 
 -- Trigger helpers and access helpers (migration 9)
 drop function if exists public.touch_updated_at();
+drop function if exists public.stamp_entry_approval();
 drop function if exists public.enforce_entry_creator_is_admin();
 drop function if exists public.enforce_feedback_targets_oassis_message();
 drop function if exists public.stamp_message_edit();
