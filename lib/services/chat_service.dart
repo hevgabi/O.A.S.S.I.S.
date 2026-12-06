@@ -39,6 +39,10 @@ abstract interface class ChatService {
     required String content,
   });
 
+  /// Asks OASSIS again for a saved Student message that got no reply.
+  /// Returns null when the reply still fails.
+  Future<ChatMessage?> requestReply({required String messageId});
+
   /// Saves revised Student-authored content and its edited timestamp.
   Future<ChatMessage> editStudentMessage({
     required String messageId,
@@ -145,11 +149,27 @@ class SupabaseChatService implements ChatService {
             )
             as Map,
       );
-      // OASSIS responses are written by a server-side Edge Function. Refresh
-      // history after that function completes to display its response.
-      return [_messageFromRow(row)];
+      final saved = _messageFromRow(row);
+      final reply = await requestReply(messageId: saved.id);
+      return [saved, ?reply];
     } on PostgrestException catch (error) {
       throw ChatOperationException(_messageFor(error));
+    }
+  }
+
+  /// The `chat-reply` Edge Function writes and returns the OASSIS reply. The
+  /// Student message is already saved, so a failure here only drops the reply.
+  @override
+  Future<ChatMessage?> requestReply({required String messageId}) async {
+    try {
+      final response = await _client.functions.invoke(
+        'chat-reply',
+        body: {'message_id': messageId},
+      );
+      final reply = (response.data as Map)['message'];
+      return _messageFromRow(Map<String, dynamic>.from(reply as Map));
+    } on Exception {
+      return null;
     }
   }
 
@@ -262,6 +282,40 @@ class SupabaseChatService implements ChatService {
   };
 }
 
+/// Visitor replies from the `chat-reply` Edge Function. Visitor chat is never
+/// stored; the function only logs the question.
+class VisitorReplyService {
+  VisitorReplyService._();
+
+  static final VisitorReplyService instance = VisitorReplyService._();
+
+  SupabaseClient? _client;
+
+  void configure(SupabaseClient client) => _client = client;
+
+  /// False in demo runs without Supabase, where replies are placeholders.
+  bool get isLive => _client != null;
+
+  /// [history] is the earlier turns, oldest first, as
+  /// `{'role': 'user' | 'oassis', 'content': text}`. The function keeps the
+  /// last few.
+  Future<String> reply(
+    String question, {
+    List<Map<String, String>> history = const [],
+  }) async {
+    final client = _client;
+    if (client == null) {
+      await Future<void>.delayed(const Duration(milliseconds: 600));
+      return 'I can help you find it.';
+    }
+    final response = await client.functions.invoke(
+      'chat-reply',
+      body: {'message': question, 'history': history},
+    );
+    return (response.data as Map)['answer'] as String;
+  }
+}
+
 /// In-memory demonstration of the persistent-chat contract.
 ///
 /// This exists for UI development only. A real backend must replace it before
@@ -337,8 +391,31 @@ class DemoChatService implements ChatService {
       content: _responseFor(content),
       createdAt: now.add(const Duration(milliseconds: 1)),
     );
+    // Demo trigger for a saved message whose reply failed.
+    if (content.toLowerCase().contains('noreply')) {
+      messages.add(studentMessage);
+      return [studentMessage];
+    }
     messages.addAll([studentMessage, response]);
     return [studentMessage, response];
+  }
+
+  @override
+  Future<ChatMessage?> requestReply({required String messageId}) async {
+    final messages = _allMessagesForCurrentStudent();
+    final index = messages.indexWhere((message) => message.id == messageId);
+    if (index < 0) return null;
+    await _delay();
+    final student = messages[index];
+    final response = ChatMessage(
+      id: _id('oassis-response'),
+      conversationId: student.conversationId,
+      author: MessageAuthor.oassis,
+      content: _responseFor(student.content),
+      createdAt: DateTime.now(),
+    );
+    messages.add(response);
+    return response;
   }
 
   @override

@@ -1,8 +1,10 @@
+import 'package:supabase_flutter/supabase_flutter.dart';
+
 import '../models/interaction_log.dart';
 import '../models/unanswered_inquiry.dart';
 
-/// In-memory, read-only prototype data. Replace with the approved backend
-/// adapter when its contract is available.
+/// Admin review lists from the admin_get_* RPCs, plus resolving inquiries. The sample lists
+/// are used only in tests and runs without Supabase.
 class AdminService {
   AdminService._();
 
@@ -50,9 +52,58 @@ class AdminService {
     ),
   ];
 
-  Future<List<UnansweredInquiry>> getUnansweredInquiries() async =>
-      List.unmodifiable(_unansweredInquiries);
+  SupabaseClient? _client;
 
-  Future<List<InteractionLog>> getInteractionLogs() async =>
-      List.unmodifiable(_interactionLogs);
+  void configure(SupabaseClient client) => _client = client;
+
+  Future<List<UnansweredInquiry>> getUnansweredInquiries() async {
+    final client = _client;
+    if (client == null) return List.unmodifiable(_unansweredInquiries);
+    final rows = await client.rpc('admin_get_unanswered_inquiries') as List;
+    return [
+      for (final row in rows.cast<Map>())
+        UnansweredInquiry(
+          id: row['inquiry_id'] as String,
+          question: row['inquiry_text'] as String,
+          recordedAt: DateTime.parse(row['recorded_at'] as String),
+          sourceType: _source(row['source']),
+        ),
+    ];
+  }
+
+  /// Marks an inquiry handled so it leaves the open list. [entryId] links the
+  /// knowledge entry that now answers it.
+  Future<void> resolveInquiry(String inquiryId, {String? entryId}) async {
+    final client = _client;
+    if (client == null) {
+      _unansweredInquiries.removeWhere((inquiry) => inquiry.id == inquiryId);
+      return;
+    }
+    await client.rpc(
+      'admin_resolve_inquiry',
+      params: {'p_inquiry_id': inquiryId, 'p_entry_id': entryId},
+    );
+  }
+
+  Future<List<InteractionLog>> getInteractionLogs() async {
+    final client = _client;
+    if (client == null) return List.unmodifiable(_interactionLogs);
+    final rows = await client.rpc('admin_get_interaction_logs') as List;
+    return [
+      for (final row in rows.cast<Map>())
+        InteractionLog(
+          id: row['log_id'] as String,
+          question: row['question_text'] as String,
+          recordedAt: DateTime.parse(row['recorded_at'] as String),
+          sourceType: _source(row['source']),
+          studentIdentity: row['student_email'] as String?,
+        ),
+    ];
+  }
+
+  static InquirySourceType _source(Object? value) => switch (value) {
+    'student' => InquirySourceType.student,
+    'visitor' => InquirySourceType.visitor,
+    _ => InquirySourceType.unknown,
+  };
 }

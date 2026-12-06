@@ -10,8 +10,10 @@ import 'screens/entry_screen.dart';
 import 'screens/splash_screen.dart';
 import 'screens/student_chat_screen.dart';
 import 'screens/visitor_chat_screen.dart';
+import 'services/admin_service.dart';
 import 'services/auth_service.dart';
 import 'services/chat_service.dart';
+import 'services/knowledge_base_service.dart';
 import 'theme/app_theme.dart';
 
 Future<void> main() async {
@@ -30,6 +32,9 @@ Future<void> main() async {
     StudentChatServices.configure(
       SupabaseChatService(Supabase.instance.client),
     );
+    KnowledgeBaseService.instance.configure(Supabase.instance.client);
+    VisitorReplyService.instance.configure(Supabase.instance.client);
+    AdminService.instance.configure(Supabase.instance.client);
   }
 
   runApp(const MyApp());

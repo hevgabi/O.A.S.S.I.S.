@@ -48,4 +48,34 @@ void main() {
     await service.deleteEntry('entry-1');
     expect(await service.getEntries(), hasLength(1));
   });
+
+  test(
+    'Entry details round-trip and expired entries are not retrievable',
+    () async {
+      final service = KnowledgeBaseService.forTesting();
+      final entry = await service.addEntry(
+        title: 'Exam week schedule',
+        content: 'Exams run Monday to Friday.',
+        status: KnowledgeEntryStatus.published,
+        category: KnowledgeCategory.schedules,
+        office: '  Registrar  ',
+        validUntil: DateTime.now().subtract(const Duration(days: 1)),
+      );
+      expect(entry.category, KnowledgeCategory.schedules);
+      expect(entry.office, 'Registrar');
+      expect(entry.isExpired, isTrue);
+      expect(await service.getPublishedEntries(), isEmpty);
+
+      final renewed = await service.updateEntry(
+        entry.id,
+        title: entry.title,
+        content: entry.content,
+        status: KnowledgeEntryStatus.published,
+        category: KnowledgeCategory.schedules,
+      );
+      expect(renewed.office, isNull);
+      expect(renewed.validUntil, isNull);
+      expect((await service.getPublishedEntries()).single.id, entry.id);
+    },
+  );
 }
