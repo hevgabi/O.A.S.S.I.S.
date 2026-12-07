@@ -1,233 +1,318 @@
 import 'package:flutter/material.dart';
-import '../../theme/app_colors.dart';
 
-import '../../app_routes.dart';
 import '../../models/interaction_log.dart';
+import '../../models/unanswered_inquiry.dart';
 import '../../services/admin_service.dart';
-import '../../services/auth_service.dart';
-import 'knowledge_base_screen.dart';
-import 'students_screen.dart';
-import 'unanswered_inquiries_screen.dart';
+import '../../theme/app_colors.dart';
+import 'log_details_screen.dart';
 
+/// What Students and Visitors ask about, one card per topic.
 class InteractionLogsScreen extends StatefulWidget {
-  const InteractionLogsScreen({super.key});
+  const InteractionLogsScreen({super.key, this.refresh = 0});
+
+  /// The list reloads when this changes.
+  final int refresh;
 
   @override
   State<InteractionLogsScreen> createState() => _InteractionLogsScreenState();
 }
 
 class _InteractionLogsScreenState extends State<InteractionLogsScreen> {
-  late Future<List<InteractionLog>> _logsFuture;
+  final _search = TextEditingController();
+  InquirySourceType? _source;
+  bool _unanswered = false;
+  DateTimeRange? _dates;
 
-  static const Color _ink = AppColors.ink;
-  static const Color _teal = AppColors.water;
+  List<InteractionLog> _logs = [];
+  bool _loading = true;
+  bool _hasMore = false;
+  Object? _error;
+
+  // Only the newest request may change the list.
+  int _request = 0;
 
   @override
   void initState() {
     super.initState();
     _load();
-  }
-
-  void _load() {
-    _logsFuture = AdminService.instance.getInteractionLogs();
-  }
-
-  static String _formatDate(DateTime date) {
-    final local = date.toLocal();
-    return '${local.month}/${local.day}/${local.year} · '
-        '${local.hour.toString().padLeft(2, '0')}:${local.minute.toString().padLeft(2, '0')}';
-  }
-
-  void _showDetails(InteractionLog log) {
-    showDialog<void>(
-      context: context,
-      builder: (dialogContext) => AlertDialog(
-        title: const Text('Interaction details'),
-        content: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text(log.question, style: const TextStyle(fontSize: 16)),
-            const SizedBox(height: 16),
-            Text('Source: ${log.sourceLabel}'),
-            if (log.studentIdentity != null) ...[
-              const SizedBox(height: 6),
-              Text('Student: ${log.studentIdentity}'),
-            ],
-            const SizedBox(height: 6),
-            Text('Recorded: ${_formatDate(log.recordedAt)}'),
-            const SizedBox(height: 12),
-            const Text(
-              'Read-only audit record.',
-              style: TextStyle(color: AppColors.inkMuted, fontSize: 12),
-            ),
-          ],
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(dialogContext),
-            child: const Text('Close'),
-          ),
-        ],
-      ),
-    );
-  }
-
-  void _navigateTo(int index) {
-    final page = switch (index) {
-      0 => const KnowledgeBaseScreen(),
-      1 => const UnansweredInquiriesScreen(),
-      3 => const StudentsScreen(),
-      _ => null,
-    };
-    if (page != null) {
-      Navigator.of(
-        context,
-      ).pushReplacement(MaterialPageRoute<void>(builder: (_) => page));
-    }
-  }
-
-  void _logOut() {
-    AuthService.instance.signOut();
-    Navigator.of(
-      context,
-    ).pushNamedAndRemoveUntil(AppRoutes.entry, (_) => false);
+    _buildNewLogs();
   }
 
   @override
+  void didUpdateWidget(InteractionLogsScreen oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.refresh != oldWidget.refresh) {
+      _load();
+      _buildNewLogs();
+    }
+  }
+
+  @override
+  void dispose() {
+    _search.dispose();
+    super.dispose();
+  }
+
+  Future<void> _buildNewLogs() async {
+    try {
+      final built = await AdminService.instance.buildLogs();
+      if (built > 0 && mounted) await _load();
+    } catch (error) {
+      // The questions are still listed one by one until the next try.
+      debugPrint('build-logs failed: $error');
+    }
+  }
+
+  Future<void> _load({bool more = false}) async {
+    final request = ++_request;
+    setState(() {
+      _loading = true;
+      _error = null;
+      if (!more) _hasMore = false;
+    });
+    try {
+      final page = await AdminService.instance.searchLogs(
+        search: _search.text,
+        source: _source,
+        unanswered: _unanswered,
+        dates: _dates,
+        after: more ? _logs.last : null,
+      );
+      if (!mounted || request != _request) return;
+      setState(() {
+        _logs = more ? [..._logs, ...page] : page;
+        _hasMore = page.length == AdminService.logPageSize;
+        _loading = false;
+      });
+    } catch (error) {
+      if (!mounted || request != _request) return;
+      setState(() {
+        if (!more) _logs = [];
+        _error = error;
+        _loading = false;
+      });
+    }
+  }
+
+  void _filter(VoidCallback change) {
+    change();
+    _load();
+  }
+
+  Future<void> _pickDates() async {
+    final now = DateTime.now();
+    final picked = await showDateRangePicker(
+      context: context,
+      firstDate: DateTime(2026),
+      lastDate: now,
+      initialDateRange: _dates,
+    );
+    if (picked != null && mounted) _filter(() => _dates = picked);
+  }
+
+  bool get _isFiltered =>
+      _search.text.trim().isNotEmpty ||
+      _source != null ||
+      _unanswered ||
+      _dates != null;
+
+  @override
   Widget build(BuildContext context) {
-    return Scaffold(
-      backgroundColor: AppColors.background,
-      appBar: AppBar(
-        title: const Text('Interaction Logs'),
-        titleTextStyle: const TextStyle(
-          color: _ink,
-          fontSize: 20,
-          fontWeight: FontWeight.w700,
-        ),
-        backgroundColor: AppColors.background,
-        elevation: 0,
-        actions: [
-          TextButton.icon(
-            onPressed: _logOut,
-            icon: const Icon(Icons.logout_outlined, size: 18),
-            label: const Text('Log out'),
-            style: TextButton.styleFrom(foregroundColor: _ink),
-          ),
-        ],
-      ),
-      body: ListView(
-        padding: const EdgeInsets.fromLTRB(20, 8, 20, 20),
-        children: [
-          _sampleNotice(),
-          const SizedBox(height: 14),
-          FutureBuilder<List<InteractionLog>>(
-            future: _logsFuture,
-            builder: (context, snapshot) {
-              if (snapshot.connectionState == ConnectionState.waiting) {
-                return const Padding(
-                  padding: EdgeInsets.all(32),
-                  child: Center(child: CircularProgressIndicator()),
-                );
-              }
-              if (snapshot.hasError) {
-                return _state(
-                  'Could not load interaction logs.',
-                  action: TextButton(
-                    onPressed: () => setState(_load),
-                    child: const Text('Retry'),
+    return CustomScrollView(
+      slivers: [
+        SliverPadding(
+          padding: const EdgeInsets.fromLTRB(20, 8, 20, 12),
+          sliver: SliverList.list(
+            children: [
+              TextField(
+                controller: _search,
+                textInputAction: TextInputAction.search,
+                autocorrect: false,
+                onSubmitted: (_) => _load(),
+                decoration: InputDecoration(
+                  hintText: 'Search topic, student ID, or email',
+                  suffixIcon: IconButton(
+                    tooltip: 'Search',
+                    onPressed: _load,
+                    icon: const Icon(Icons.search),
                   ),
-                );
-              }
-              final logs = snapshot.data ?? const <InteractionLog>[];
-              if (logs.isEmpty) return _state('No interaction records.');
-              return Column(children: logs.map(_buildLogCard).toList());
-            },
+                ),
+              ),
+              const SizedBox(height: 10),
+              _filters(),
+            ],
           ),
-        ],
-      ),
-      bottomNavigationBar: NavigationBar(
-        selectedIndex: 2,
-        onDestinationSelected: _navigateTo,
-        destinations: adminDestinations,
+        ),
+        SliverPadding(
+          padding: const EdgeInsets.symmetric(horizontal: 20),
+          sliver: SliverList.builder(
+            itemCount: _logs.length,
+            itemBuilder: (context, index) => _logCard(_logs[index]),
+          ),
+        ),
+        SliverPadding(
+          padding: const EdgeInsets.fromLTRB(20, 8, 20, 24),
+          sliver: SliverToBoxAdapter(child: _listEnd()),
+        ),
+      ],
+    );
+  }
+
+  Widget _filters() {
+    final words = MaterialLocalizations.of(context);
+    final dates = _dates;
+    return Wrap(
+      spacing: 8,
+      runSpacing: 4,
+      children: [
+        _chip(
+          'Students',
+          _source == InquirySourceType.student,
+          (on) => _source = on ? InquirySourceType.student : null,
+        ),
+        _chip(
+          'Visitors',
+          _source == InquirySourceType.visitor,
+          (on) => _source = on ? InquirySourceType.visitor : null,
+        ),
+        _chip('Unanswered', _unanswered, (on) => _unanswered = on),
+        InputChip(
+          label: Text(
+            dates == null
+                ? 'Any date'
+                : '${words.formatShortMonthDay(dates.start)} to '
+                      '${words.formatShortMonthDay(dates.end)}',
+          ),
+          avatar: const Icon(
+            Icons.calendar_today_outlined,
+            size: 16,
+            color: AppColors.inkMuted,
+          ),
+          backgroundColor: AppColors.white,
+          selectedColor: AppColors.waterTint,
+          showCheckmark: false,
+          selected: dates != null,
+          onPressed: _pickDates,
+          onDeleted: dates == null ? null : () => _filter(() => _dates = null),
+          deleteButtonTooltipMessage: 'Clear dates',
+        ),
+      ],
+    );
+  }
+
+  Widget _chip(String label, bool selected, ValueChanged<bool> onChanged) =>
+      FilterChip(
+        label: Text(label),
+        selected: selected,
+        showCheckmark: false,
+        backgroundColor: AppColors.white,
+        selectedColor: AppColors.waterTint,
+        onSelected: (on) => _filter(() => onChanged(on)),
+      );
+
+  Widget _logCard(InteractionLog log) {
+    final count = log.questionCount;
+    return Card(
+      margin: const EdgeInsets.only(bottom: 12),
+      clipBehavior: Clip.antiAlias,
+      child: InkWell(
+        onTap: () => Navigator.of(context).push(
+          MaterialPageRoute<void>(builder: (_) => LogDetailsScreen(log: log)),
+        ),
+        child: Padding(
+          padding: const EdgeInsets.all(18),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                log.title,
+                maxLines: 2,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(
+                  fontSize: 16,
+                  fontWeight: FontWeight.w700,
+                ),
+              ),
+              if (log.summary.isNotEmpty) ...[
+                const SizedBox(height: 6),
+                Text(
+                  log.summary,
+                  maxLines: 3,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(fontSize: 14, height: 1.4),
+                ),
+              ],
+              const SizedBox(height: 10),
+              Text(log.who, style: _muted),
+              const SizedBox(height: 2),
+              Text(formatLogTime(context, log), style: _muted),
+              const SizedBox(height: 2),
+              Text.rich(
+                TextSpan(
+                  text: count == 1 ? '1 question' : '$count questions',
+                  children: [
+                    if (log.unansweredCount > 0)
+                      TextSpan(
+                        text: ' · ${log.unansweredCount} unanswered',
+                        style: const TextStyle(
+                          color: AppColors.earth,
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
+                  ],
+                ),
+                style: _muted,
+              ),
+            ],
+          ),
+        ),
       ),
     );
   }
 
-  Widget _buildLogCard(InteractionLog log) => Card(
-    margin: const EdgeInsets.only(bottom: 12),
-    elevation: 0,
-    color: Colors.white,
-    shape: RoundedRectangleBorder(
-      side: const BorderSide(color: AppColors.line),
-      borderRadius: BorderRadius.circular(12),
-    ),
-    child: Padding(
-      padding: const EdgeInsets.all(15),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
+  static const _muted = TextStyle(color: AppColors.inkMuted, fontSize: 13);
+
+  /// What comes after the cards: progress, an error, or the next page.
+  Widget _listEnd() {
+    if (_loading) {
+      return const Padding(
+        padding: EdgeInsets.all(24),
+        child: Center(child: CircularProgressIndicator()),
+      );
+    }
+    if (_error case final error?) {
+      return Column(
         children: [
           Text(
-            log.question,
-            style: const TextStyle(
-              color: _ink,
-              fontSize: 16,
-              fontWeight: FontWeight.w700,
-            ),
+            'Could not load the logs. ${adminErrorHint(error)}',
+            textAlign: TextAlign.center,
           ),
-          const SizedBox(height: 7),
-          Text(
-            '${log.sourceLabel} · ${_formatDate(log.recordedAt)}',
-            style: const TextStyle(color: AppColors.inkMuted, fontSize: 13),
-          ),
-          if (log.studentIdentity != null) ...[
-            const SizedBox(height: 4),
-            Text(
-              'Student: ${log.studentIdentity}',
-              style: const TextStyle(color: AppColors.inkMuted, fontSize: 13),
-            ),
-          ],
-          const SizedBox(height: 8),
-          Align(
-            alignment: Alignment.centerRight,
-            child: TextButton.icon(
-              onPressed: () => _showDetails(log),
-              icon: const Icon(Icons.visibility_outlined, size: 17),
-              label: const Text('View details'),
-            ),
+          TextButton(
+            onPressed: () => _load(more: _logs.isNotEmpty),
+            child: const Text('Retry'),
           ),
         ],
-      ),
-    ),
-  );
-
-  Widget _sampleNotice() => Container(
-    padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 9),
-    decoration: BoxDecoration(
-      color: AppColors.waterTint,
-      borderRadius: BorderRadius.circular(8),
-    ),
-    child: const Row(
-      children: [
-        Icon(Icons.info_outline, size: 16, color: _teal),
-        SizedBox(width: 7),
-        Expanded(
-          child: Text(
-            'Read-only audit view. Visitor entries stay anonymous. Shows the 50 most recent records.',
-            style: TextStyle(color: _ink, fontSize: 12),
-          ),
+      );
+    }
+    if (_logs.isEmpty) {
+      return Padding(
+        padding: const EdgeInsets.symmetric(vertical: 24),
+        child: Text(
+          _isFiltered ? 'No log matches this search.' : 'No logs yet.',
+          textAlign: TextAlign.center,
         ),
-      ],
-    ),
-  );
-
-  Widget _state(String message, {Widget? action}) => Padding(
-    padding: const EdgeInsets.symmetric(vertical: 32),
-    child: Column(
-      children: [
-        Text(message, textAlign: TextAlign.center),
-        ?action,
-      ],
-    ),
-  );
+      );
+    }
+    if (_hasMore) {
+      return TextButton(
+        onPressed: () => _load(more: true),
+        child: const Text('Load more'),
+      );
+    }
+    return const Text(
+      'Personal messages are not logged. Visitors stay anonymous.',
+      textAlign: TextAlign.center,
+      style: _muted,
+    );
+  }
 }

@@ -75,10 +75,21 @@ insert into public.interaction_logs (log_id, message_id, question_text, recorded
    'Where can I get a visitor parking pass?', '2026-10-05 10:15+00')
 on conflict do nothing;
 
--- ---------- closed chat session ----------
+-- ---------- context log of the two Student questions ----------
 insert into public.chat_sessions
-  (session_id, conversation_id, started_at, last_activity_at, ended_at, extracted_keywords) values
+  (session_id, conversation_id, started_at, last_activity_at, ended_at,
+   title, summary, extracted_keywords) values
   ('00000000-0000-4000-8000-000000000c11', '00000000-0000-4000-8000-0000000000c1',
-   '2026-10-05 09:00+00', '2026-10-05 09:03+00', '2026-10-05 10:03+00',
-   '["documents","enrollment","gym","review","saturday","session"]'::jsonb)
+   '2026-10-05 09:00+00', '2026-10-05 09:03+00', '2026-10-05 09:03+00',
+   'Enrollment and gym schedule',
+   'The Student asked which documents are needed for enrollment and if the gym is open for the Saturday review session.',
+   '["enrollment","documents","gym","saturday review"]'::jsonb)
 on conflict do nothing;
+
+update public.interaction_logs
+set session_id = case when message_id is null then null
+                      else '00000000-0000-4000-8000-000000000c11'::uuid end,
+    answered = log_id = '00000000-0000-4000-8000-000000000b11'
+where log_id in ('00000000-0000-4000-8000-000000000b11',
+                 '00000000-0000-4000-8000-000000000b12',
+                 '00000000-0000-4000-8000-000000000b13');

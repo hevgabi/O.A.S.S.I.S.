@@ -49,7 +49,7 @@ abstract interface class ChatService {
     required String content,
   });
 
-  /// Soft-deletes a message by setting archived_at. It never deletes rows.
+  /// Hides a message and the reply to it by setting archived_at. The rows stay.
   Future<void> archiveStudentMessage({required String messageId});
 
   /// Creates feedback when absent or changes the existing feedback value.
@@ -256,6 +256,8 @@ class SupabaseChatService implements ChatService {
     archivedAt: row['archived_at'] == null
         ? null
         : DateTime.parse(row['archived_at'] as String),
+    imageId: row['image_id'] as String?,
+    mood: ReplyMood.parse(row['mood']),
   );
 
   ResponseFeedback _feedbackFromRow(Map<String, dynamic> row) =>
@@ -299,20 +301,29 @@ class VisitorReplyService {
   /// [history] is the earlier turns, oldest first, as
   /// `{'role': 'user' | 'oassis', 'content': text}`. The function keeps the
   /// last few.
-  Future<String> reply(
+  Future<({String text, String? imageId, ReplyMood mood})> reply(
     String question, {
     List<Map<String, String>> history = const [],
   }) async {
     final client = _client;
     if (client == null) {
       await Future<void>.delayed(const Duration(milliseconds: 600));
-      return 'I can help you find it.';
+      return (
+        text: 'I can help you find it.',
+        imageId: null,
+        mood: ReplyMood.neutral,
+      );
     }
     final response = await client.functions.invoke(
       'chat-reply',
       body: {'message': question, 'history': history},
     );
-    return (response.data as Map)['answer'] as String;
+    final data = response.data as Map;
+    return (
+      text: data['answer'] as String,
+      imageId: data['image_id'] as String?,
+      mood: ReplyMood.parse(data['mood']),
+    );
   }
 }
 
@@ -353,8 +364,11 @@ class DemoChatService implements ChatService {
     String? beforeCursor,
     int pageSize = 30,
   }) async {
-    final messages = _messagesForCurrentStudent(conversationId)
-      ..sort((a, b) => b.createdAt.compareTo(a.createdAt));
+    final messages =
+        _messagesForCurrentStudent(
+            conversationId,
+          ).where((message) => !message.isArchived).toList()
+          ..sort((a, b) => b.createdAt.compareTo(a.createdAt));
     await _delay();
     final start = int.tryParse(beforeCursor ?? '') ?? 0;
     final end = (start + pageSize).clamp(0, messages.length);
@@ -446,10 +460,15 @@ class DemoChatService implements ChatService {
     final messages = _allMessagesForCurrentStudent();
     final index = messages.indexWhere((message) => message.id == messageId);
     if (index < 0 || !messages[index].isStudentMessage) {
-      throw const ChatOperationException('This message cannot be archived.');
+      throw const ChatOperationException('This message cannot be deleted.');
     }
     await _delay();
-    messages[index] = messages[index].copyWith(archivedAt: DateTime.now());
+    final now = DateTime.now();
+    messages[index] = messages[index].copyWith(archivedAt: now);
+    final next = index + 1;
+    if (next < messages.length && messages[next].isOassisResponse) {
+      messages[next] = messages[next].copyWith(archivedAt: now);
+    }
   }
 
   @override

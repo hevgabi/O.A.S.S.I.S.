@@ -2,9 +2,17 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
+  adminCopy,
   buildPrompt,
+  cachedMood,
   cleanHistory,
+  CRISIS_REPLY,
   FALLBACK_REPLY,
+  guessLanguage,
+  isCrisis,
+  isPrivate,
+  parseMemories,
+  parseMood,
   parseReply,
 } from "./reply.ts";
 
@@ -25,11 +33,12 @@ test("answered reply keeps only known source ids", () => {
     answered: true,
     answer: "Nasa ground floor po.",
     sourceIds: ["kb-1"],
+    kind: "campus",
   });
 });
 
-test("greetings, clarifying and off-topic replies need no source", () => {
-  for (const kind of ["greeting", "clarify", "off_topic"]) {
+test("only campus answers need a source", () => {
+  for (const kind of ["greeting", "clarify", "study", "support", "off_topic"]) {
     const reply = parseReply(
       JSON.stringify({ answered: true, kind, answer: "Hi!", source_ids: [] }),
       entries,
@@ -37,6 +46,14 @@ test("greetings, clarifying and off-topic replies need no source", () => {
     assert.equal(reply.answered, true);
     assert.equal(reply.answer, "Hi!");
   }
+});
+
+test("a refusal is an answer, not an unanswered inquiry", () => {
+  const reply = parseReply(
+    JSON.stringify({ kind: "off_topic", answered: false, answer: "I can't help with that." }),
+    entries,
+  );
+  assert.equal(reply.answered, true);
 });
 
 test("unanswered, empty or unsourced campus reply becomes the fallback", () => {
@@ -49,7 +66,7 @@ test("unanswered, empty or unsourced campus reply becomes the fallback", () => {
   ]) {
     const reply = parseReply(JSON.stringify(raw), entries);
     assert.equal(reply.answered, false);
-    assert.equal(reply.answer, FALLBACK_REPLY);
+    assert.equal(reply.answer, FALLBACK_REPLY.en);
     assert.deepEqual(reply.sourceIds, []);
   }
 });
@@ -69,6 +86,18 @@ test("prompt wraps knowledge and question as data", () => {
     ]),
     /\[id: kb-1\] Registrar \(registrar; office: Ground floor\)\nGround/,
   );
+});
+
+test("the profile of a Student is put in the prompt as data", () => {
+  const prompt = buildPrompt("hi", entries, [], {
+    nickname: "Jo",
+    about_me: null,
+  });
+  assert.match(
+    prompt,
+    /<about_the_user>\nnickname: Jo\nabout me: \(not given\)\nmemories: \(off\)\n<\/about_the_user>/,
+  );
+  assert.match(buildPrompt("hi", entries), /nickname: \(not given\)/);
 });
 
 test("history is cleaned, capped and put in the prompt", () => {
@@ -92,4 +121,158 @@ test("history is cleaned, capped and put in the prompt", () => {
     /<recent_conversation>\nuser: Registrar\?\n<\/recent_conversation>/,
   );
   assert.match(buildPrompt("hi", []), /<recent_conversation>\n\(none\)/);
+});
+
+test("the fallback follows the language of the question", () => {
+  const parse = (raw: unknown, question?: string) =>
+    parseReply(JSON.stringify(raw), entries, question).answer;
+  assert.equal(parse({ language: "fil", answered: false }), FALLBACK_REPLY.fil);
+  assert.equal(parse({}, "Magkano ang tuition?"), FALLBACK_REPLY.fil);
+  assert.equal(parse({}, "How much is the tuition?"), FALLBACK_REPLY.en);
+  assert.equal(guessLanguage("Hello"), "en");
+  assert.equal(guessLanguage("may exam kasi ako"), "fil");
+});
+
+test("a personal message is private and never becomes the fallback", () => {
+  const reply = parseReply(
+    JSON.stringify({ kind: "support", answered: false, answer: "That sounds hard." }),
+    entries,
+  );
+  assert.equal(reply.answered, true);
+  assert.ok(isPrivate(reply.kind));
+  assert.throws(() =>
+    parseReply(JSON.stringify({ kind: "support", answer: "" }), entries)
+  );
+  assert.ok(!isPrivate("campus") && !isPrivate("study"));
+});
+
+test("a crisis always gets the fixed reply", () => {
+  const reply = parseReply(
+    JSON.stringify({ language: "fil", kind: "crisis", answered: false, answer: "x" }),
+    entries,
+  );
+  assert.equal(reply.answer, CRISIS_REPLY.fil);
+  assert.ok(reply.answered && isPrivate(reply.kind));
+  for (const text of [
+    "I want to kill myself",
+    "i don\u2019t want to live anymore",
+    "I've been cutting myself",
+    "gusto ko na mamatay",
+    "Gusto ko nang mamatay",
+    "ayoko na mabuhay",
+    "ayaw ko nang mabuhay",
+    "sinasaktan ko ang sarili ko",
+    "magpapakamatay na ako",
+    "gusto ko nang wakasan ang buhay ko",
+  ]) assert.ok(isCrisis(text), text);
+  for (const text of [
+    "this exam is killing me",
+    "gusto ko na mamatay sa tawa",
+    "nakakamatay ang thesis",
+    "Saan ang clinic?",
+    "When is the deadline?",
+  ]) assert.ok(!isCrisis(text), text);
+});
+
+test("admin copy keeps campus replies without the nickname", () => {
+  const campus = {
+    kind: "campus" as const,
+    answer: "Hi Jun! Enrollment is in June, jun.",
+  };
+  assert.equal(
+    adminCopy(campus, "Jun", true),
+    "Hi [nickname]! Enrollment is in June, [nickname].",
+  );
+  assert.equal(
+    adminCopy({ ...campus, answer: "Hi J.R. (x)" }, "J.R. (x)", true),
+    "Hi [nickname]",
+  );
+  assert.equal(adminCopy(campus, null, true), campus.answer);
+});
+
+test("admin copy is empty when the reply may be personal", () => {
+  assert.equal(adminCopy({ kind: "campus", answer: "A" }, null, false), null);
+  assert.equal(adminCopy({ kind: "study", answer: "A" }, null, true), null);
+  assert.equal(adminCopy({ kind: "support", answer: "A" }, null, true), null);
+});
+
+const memories = [{ memory_id: "m1", content: "1st year BSIT student" }];
+const remember = (items: unknown) => JSON.stringify({ remember: items });
+
+test("a new memory can replace an old one", () => {
+  assert.deepEqual(
+    parseMemories(
+      remember([
+        { text: " 2nd year  BSIT student ", replaces: 1 },
+        { text: "Likes short answers", replaces: 0 },
+        { text: "Plays chess", replaces: 7 },
+      ]),
+      "greeting",
+      memories,
+    ),
+    [
+      { text: "2nd year BSIT student", replaces: "m1" },
+      { text: "Likes short answers", replaces: null },
+      { text: "Plays chess", replaces: null },
+    ],
+  );
+});
+
+test("nothing is remembered when memory is off or the message is personal", () => {
+  const text = remember([{ text: "Plays chess", replaces: 0 }]);
+  assert.deepEqual(parseMemories(text, "greeting", null), []);
+  assert.deepEqual(parseMemories(text, "support", memories), []);
+  assert.deepEqual(parseMemories(text, "crisis", memories), []);
+});
+
+test("contact details, links, ID numbers and odd output are not remembered", () => {
+  const texts = [
+    "Email is jo@mail.com",
+    "Phone is 0917 899 8727",
+    "Student ID 02000123456",
+    "Site is https://example.com",
+    "x",
+    "y".repeat(151),
+  ];
+  assert.deepEqual(
+    parseMemories(
+      remember([null, ...texts.map((text) => ({ text, replaces: 0 }))]),
+      "greeting",
+      [],
+    ),
+    [],
+  );
+  assert.deepEqual(parseMemories("{}", "greeting", []), []);
+});
+
+test("prompt numbers the memories and shows when memory is off", () => {
+  assert.match(
+    buildPrompt("Hi", [], [], null, memories),
+    /memories: \n1\. 1st year BSIT student/,
+  );
+  assert.match(buildPrompt("Hi", [], [], null, []), /memories: \(none yet\)/);
+  assert.match(buildPrompt("Hi", []), /memories: \(off\)/);
+});
+
+test("the mood comes from the model, but a crisis or a missing answer is never happy", () => {
+  const happy = JSON.stringify({ mood: "happy" });
+  assert.equal(parseMood(happy, { kind: "support", answered: true }), "happy");
+  assert.equal(parseMood(happy, { kind: "crisis", answered: true }), "concerned");
+  assert.equal(parseMood(happy, { kind: "campus", answered: false }), "concerned");
+  assert.equal(parseMood("{}", { kind: "support", answered: true }), "concerned");
+  assert.equal(
+    parseMood('{"mood":"silly"}', { kind: "study", answered: true }),
+    "neutral",
+  );
+});
+
+test("a cached greeting is happy and a cached campus answer is neutral", () => {
+  const none = { answered: true, source_ids: [] };
+  assert.equal(cachedMood("Hello!", none), "happy");
+  assert.equal(cachedMood("History of gambling", none), "neutral");
+  assert.equal(
+    cachedMood("Hi, where is the registrar?", { answered: true, source_ids: ["kb-1"] }),
+    "neutral",
+  );
+  assert.equal(cachedMood("Hi", { answered: false, source_ids: [] }), "concerned");
 });

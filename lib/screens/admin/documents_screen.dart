@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 
 import '../../services/knowledge_base_service.dart';
 import '../../theme/app_colors.dart';
+import 'document_entries_screen.dart';
 
 /// Admin uploads official files. OASSIS reads each file once and turns it into
 /// draft knowledge entries for the Admin to review and publish.
@@ -17,7 +18,7 @@ class DocumentsScreen extends StatefulWidget {
 
 class _DocumentsScreenState extends State<DocumentsScreen> {
   static const _maxBytes = 20 * 1024 * 1024;
-  static const _extensions = ['pdf', 'docx', 'txt', 'md'];
+  static const _extensions = ['pdf', 'docx', 'csv', 'txt', 'md'];
 
   final _service = KnowledgeBaseService.instance;
   List<KnowledgeDocument>? _documents;
@@ -140,10 +141,11 @@ class _DocumentsScreenState extends State<DocumentsScreen> {
           padding: const EdgeInsets.fromLTRB(20, 8, 20, 20),
           children: [
             const Text(
-              'Upload an official campus file (PDF, Word, or text, up to 20 MB). '
+              'Upload an official campus file (PDF, Word, CSV, or text, up to 20 MB). '
               'OASSIS reads it once and makes draft entries. Check each draft '
               'in the Knowledge Base, then publish it. OASSIS answers only '
-              'from published entries.',
+              'from published entries. Tap a file to see, edit, or turn off '
+              'its entries.',
               style: TextStyle(color: AppColors.inkMuted, fontSize: 14),
             ),
             const SizedBox(height: 14),
@@ -193,7 +195,10 @@ class _DocumentsScreenState extends State<DocumentsScreen> {
                   ' · ${document.entryCount} entries so far',
         AppColors.earth,
       ),
-      'failed' => (document.error ?? 'Could not read this file.', AppColors.error),
+      'failed' => (
+        document.error ?? 'Could not read this file.',
+        AppColors.error,
+      ),
       _ => (
         document.entryCount == 0
             ? 'No entries found in this file'
@@ -205,11 +210,18 @@ class _DocumentsScreenState extends State<DocumentsScreen> {
       margin: const EdgeInsets.only(bottom: 10),
       elevation: 0,
       color: AppColors.white,
-      shape: RoundedRectangleBorder(
-        side: const BorderSide(color: AppColors.line),
-        borderRadius: BorderRadius.circular(12),
-      ),
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
       child: ListTile(
+        onTap: document.status == 'processing'
+            ? null
+            : () async {
+                await Navigator.of(context).push(
+                  MaterialPageRoute<void>(
+                    builder: (_) => DocumentEntriesScreen(document: document),
+                  ),
+                );
+                _load();
+              },
         leading: Icon(
           document.status == 'processing'
               ? Icons.hourglass_top

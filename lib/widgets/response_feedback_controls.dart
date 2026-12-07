@@ -26,7 +26,6 @@ class ResponseFeedbackControls extends StatelessWidget {
         selectedColor: AppColors.water,
         onTap: () => onChanged(FeedbackType.up),
       ),
-      const SizedBox(width: 8),
       _FeedbackButton(
         icon: value == FeedbackType.down
             ? Icons.thumb_down_alt
@@ -70,12 +69,11 @@ class _FeedbackButton extends StatelessWidget {
         height: 44,
         alignment: Alignment.center,
         decoration: BoxDecoration(
-          color: selected ? selectedFill : AppColors.white,
+          color: selected ? selectedFill : null,
           shape: BoxShape.circle,
-          border: Border.all(
-            color: selected ? selectedColor : AppColors.line,
-            width: selected ? 1.6 : 1.2,
-          ),
+          border: selected
+              ? Border.all(color: selectedColor, width: 1.6)
+              : null,
         ),
         child: Icon(
           icon,

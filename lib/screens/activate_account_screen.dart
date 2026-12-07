@@ -4,6 +4,8 @@ import '../theme/app_colors.dart';
 import '../app_routes.dart';
 import '../models/app_user.dart';
 import '../services/auth_service.dart';
+import '../services/chat_service.dart';
+import '../services/profile_service.dart';
 
 class ActivateAccountScreen extends StatefulWidget {
   const ActivateAccountScreen({super.key, this.initialEmail});
@@ -66,12 +68,23 @@ class _ActivateAccountScreenState extends State<ActivateAccountScreen> {
       });
       return;
     }
-    Navigator.of(context).pushNamedAndRemoveUntil(
-      result.user!.role == AppUserRole.student
-          ? AppRoutes.studentChat
-          : AppRoutes.entry,
-      (route) => false,
-    );
+    final route = result.user!.role == AppUserRole.student
+        ? await _firstStudentRoute()
+        : AppRoutes.entry;
+    if (!mounted) return;
+    Navigator.of(context).pushNamedAndRemoveUntil(route, (_) => false);
+  }
+
+  /// Profile setup for a new Student; someone who reset their password may
+  /// already have a profile.
+  Future<String> _firstStudentRoute() async {
+    try {
+      final details = await ProfileService.instance.getDetails();
+      if (details == null) return AppRoutes.profileSetup;
+    } catch (_) {
+      // The profile is optional and can be filled in later.
+    }
+    return AppRoutes.studentChat;
   }
 
   InputDecoration _decoration(String hint, {Widget? suffixIcon}) =>
@@ -95,7 +108,7 @@ class _ActivateAccountScreenState extends State<ActivateAccountScreen> {
                 ),
                 const SizedBox(height: 10),
                 const Text(
-                  'Use the activation code supplied with your provisioned Student account.',
+                  'Enter your email and the one-time code from the admin, then choose your own password.',
                 ),
                 const SizedBox(height: 24),
                 TextField(
@@ -141,12 +154,14 @@ class _ActivateAccountScreenState extends State<ActivateAccountScreen> {
                   onPressed: () => Navigator.of(context).pop(),
                   child: const Text('Back to sign in'),
                 ),
-                const SizedBox(height: 16),
-                const Text(
-                  'Demo account: provisioned@mail.com\nDemo code: OASSIS-123',
-                  textAlign: TextAlign.center,
-                  style: TextStyle(color: AppColors.inkMuted),
-                ),
+                if (!VisitorReplyService.instance.isLive) ...[
+                  const SizedBox(height: 16),
+                  const Text(
+                    'Demo account: provisioned@mail.com\nDemo code: OASSIS-123',
+                    textAlign: TextAlign.center,
+                    style: TextStyle(color: AppColors.inkMuted),
+                  ),
+                ],
               ],
             ),
           ),

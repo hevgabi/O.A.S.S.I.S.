@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import '../theme/app_colors.dart';
+import '../theme/ui_constants.dart';
 
 class ChatMessageInput extends StatelessWidget {
   const ChatMessageInput({
@@ -14,49 +15,50 @@ class ChatMessageInput extends StatelessWidget {
   final bool isSending;
 
   @override
-  Widget build(BuildContext context) => Container(
-    decoration: const BoxDecoration(
-      color: AppColors.white,
-      border: Border(top: BorderSide(color: AppColors.line)),
-    ),
-    child: SafeArea(
-      top: false,
-      child: Padding(
-        padding: const EdgeInsets.fromLTRB(16, 12, 16, 12),
+  Widget build(BuildContext context) => SafeArea(
+    top: false,
+    child: Center(
+      heightFactor: 1,
+      child: Container(
+        constraints: const BoxConstraints(maxWidth: UiConstants.maxChatWidth),
+        padding: const EdgeInsets.fromLTRB(16, 8, 16, 16),
         child: Row(
+          crossAxisAlignment: CrossAxisAlignment.end,
           children: [
             Expanded(
               child: TextField(
                 controller: controller,
                 textInputAction: TextInputAction.send,
-                enabled: !isSending,
+                // A text keyboard keeps Enter as Send while long messages wrap.
+                keyboardType: TextInputType.text,
+                textCapitalization: TextCapitalization.sentences,
+                minLines: 1,
+                maxLines: 5,
+                // Keeps the keyboard open after sending.
+                onEditingComplete: () {},
                 onSubmitted: (_) => onSend(),
                 style: const TextStyle(color: AppColors.ink, fontSize: 16),
                 decoration: InputDecoration(
                   hintText: 'Type a message',
-                  fillColor: AppColors.background,
                   contentPadding: const EdgeInsets.symmetric(
-                    horizontal: 18,
-                    vertical: 14,
+                    horizontal: 22,
+                    vertical: 16,
                   ),
-                  border: _pill(AppColors.line),
-                  enabledBorder: _pill(AppColors.line),
-                  disabledBorder: _pill(AppColors.line),
-                  focusedBorder: _pill(AppColors.water, 2),
+                  border: _pill(),
+                  enabledBorder: _pill(),
+                  focusedBorder: _pill(AppColors.water),
                 ),
               ),
             ),
             const SizedBox(width: 10),
-            ElevatedButton(
+            IconButton.filled(
+              tooltip: 'Send',
               onPressed: isSending ? null : onSend,
-              style: ElevatedButton.styleFrom(
-                minimumSize: const Size(72, 48),
-                padding: const EdgeInsets.symmetric(horizontal: 20),
-                shape: RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(24),
-                ),
+              style: IconButton.styleFrom(
+                fixedSize: const Size.square(56),
+                disabledBackgroundColor: AppColors.waterTint,
               ),
-              child: Text(isSending ? 'Sending...' : 'Send'),
+              icon: const Icon(Icons.arrow_upward_rounded),
             ),
           ],
         ),
@@ -64,9 +66,10 @@ class ChatMessageInput extends StatelessWidget {
     ),
   );
 
-  static OutlineInputBorder _pill(Color color, [double width = 1.2]) =>
-      OutlineInputBorder(
-        borderRadius: BorderRadius.circular(24),
-        borderSide: BorderSide(color: color, width: width),
-      );
+  static OutlineInputBorder _pill([Color? color]) => OutlineInputBorder(
+    borderRadius: BorderRadius.circular(28),
+    borderSide: color == null
+        ? BorderSide.none
+        : BorderSide(color: color, width: 1.6),
+  );
 }

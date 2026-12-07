@@ -64,9 +64,6 @@ select pg_temp.chk('messages: sender_type limited to student/oassis', 'postgres'
 select pg_temp.chk('messages: content must be non-empty', 'postgres', null,
   $s$insert into public.messages (conversation_id, sender_type, content) values ('00000000-0000-4000-8000-0000000000c1','student','   ')$s$,
   'error', null, 'check constraint');
-select pg_temp.chk('messages: OASSIS responses cannot be archived', 'postgres', null,
-  $s$update public.messages set archived_at = now() where message_id = '00000000-0000-4000-8000-0000000000d2'$s$,
-  'error', null, 'check constraint');
 select pg_temp.chk('messages: OASSIS responses cannot be edited', 'postgres', null,
   $s$update public.messages set edited_at = now() where message_id = '00000000-0000-4000-8000-0000000000d2'$s$,
   'error', null, 'check constraint');
@@ -144,13 +141,6 @@ select pg_temp.chk('student: history page 2 via cursor (older than m3)', 'authen
   'rows', 2);
 select pg_temp.chk('student: send_student_message works', 'authenticated', 'student@mail.com',
   $s$select * from public.send_student_message('Where is the clinic?')$s$, 'rows', 1);
-select pg_temp.chk('student: sending logs the question with its message_id', 'postgres', null,
-  $s$select 1 from public.interaction_logs where question_text = 'Where is the clinic?' and message_id is not null$s$,
-  'rows', 1,
-  null, $s$select set_config('request.jwt.claims','{"email":"student@mail.com","role":"authenticated"}',true), (public.send_student_message('Where is the clinic?')).message_id$s$);
-select pg_temp.chk('student: sending opens a chat session', 'postgres', null,
-  $s$select 1 from public.chat_sessions where ended_at is null$s$, 'rows', 1,
-  null, $s$select set_config('request.jwt.claims','{"email":"student@mail.com","role":"authenticated"}',true), (public.send_student_message('Hello')).message_id$s$);
 select pg_temp.chk('student: blank message rejected', 'authenticated', 'student@mail.com',
   $s$select * from public.send_student_message('   ')$s$, 'error', null, 'invalid_input');
 select pg_temp.chk('student: over-long message rejected', 'authenticated', 'student@mail.com',
@@ -172,7 +162,7 @@ select pg_temp.chk('soft archive: archived row still exists in the table', 'post
   $s$select 1 from public.messages where message_id='00000000-0000-4000-8000-0000000000d1' and archived_at is not null$s$, 'rows', 1, null,
   $s$select set_config('request.jwt.claims','{"email":"student@mail.com","role":"authenticated"}',true), (public.archive_my_message('00000000-0000-4000-8000-0000000000d1')).message_id$s$);
 select pg_temp.chk('student: archived message excluded from history', 'authenticated', 'student@mail.com',
-  $s$select * from public.get_my_messages(50)$s$, 'rows', 3, null,
+  $s$select * from public.get_my_messages(50)$s$, 'rows', 2, null,
   $s$select set_config('request.jwt.claims','{"email":"student@mail.com","role":"authenticated"}',true), (public.archive_my_message('00000000-0000-4000-8000-0000000000d1')).message_id$s$);
 select pg_temp.chk('student: cannot archive an OASSIS response', 'authenticated', 'student@mail.com',
   $s$select * from public.archive_my_message('00000000-0000-4000-8000-0000000000d2')$s$, 'error', null, 'not_found');
@@ -190,8 +180,8 @@ select pg_temp.chk('student: cannot call Admin functions', 'authenticated', 'stu
   $s$select * from public.admin_get_interaction_logs()$s$, 'error', null, 'forbidden');
 select pg_temp.chk('student: cannot call server-only functions', 'authenticated', 'student@mail.com',
   $s$select * from public.record_oassis_response('00000000-0000-4000-8000-0000000000c1','fake answer')$s$, 'error', null, 'permission denied');
-select pg_temp.chk('student: cannot run session-closing procedure', 'authenticated', 'student@mail.com',
-  $s$select public.close_idle_chat_sessions()$s$, 'error', null, 'permission denied');
+select pg_temp.chk('student: cannot take conversations for context logs', 'authenticated', 'student@mail.com',
+  $s$select public.claim_quiet_conversation()$s$, 'error', null, 'permission denied');
 select pg_temp.chk('student: get_published_knowledge returns published only', 'authenticated', 'student@mail.com',
   $s$select * from public.get_published_knowledge()$s$, 'rows', 1);
 select pg_temp.chk('student: pending entry not retrievable by search', 'authenticated', 'student@mail.com',
@@ -350,26 +340,6 @@ select pg_temp.chk('server: unanswered recording is idempotent', 'postgres', nul
 select pg_temp.chk('server: cannot record unanswered for an OASSIS message', 'service_role', null,
   $s$select public.record_unanswered_for_message('00000000-0000-4000-8000-0000000000d2')$s$, 'error', null, 'not_found');
 
--- ===================== 7. ONE-HOUR INACTIVITY PROCEDURE =====================
-select pg_temp.chk('idle session (2h) is closed with keywords', 'service_role', null,
-  $s$select 1 from public.chat_sessions where last_activity_at = now() - interval '2 hours' and ended_at is not null and extracted_keywords ? 'enrollment'$s$,
-  'rows', 1, null,
-  $s$do $d$ begin
-       insert into public.messages (conversation_id, sender_type, content, sent_at)
-       values ('00000000-0000-4000-8000-0000000000c1','student','Enrollment documents schedule?', now() - interval '150 minutes');
-       insert into public.chat_sessions (conversation_id, started_at, last_activity_at)
-       values ('00000000-0000-4000-8000-0000000000c1', now() - interval '3 hours', now() - interval '2 hours');
-       perform public.close_idle_chat_sessions();
-     end $d$$s$);
-select pg_temp.chk('recent session (30 min) stays open', 'service_role', null,
-  $s$select 1 from public.chat_sessions where last_activity_at = now() - interval '30 minutes' and ended_at is null$s$,
-  'rows', 1, null,
-  $s$do $d$ begin
-       insert into public.chat_sessions (conversation_id, started_at, last_activity_at)
-       values ('00000000-0000-4000-8000-0000000000c1', now() - interval '1 hour', now() - interval '30 minutes');
-       perform public.close_idle_chat_sessions();
-     end $d$$s$);
-
 -- ===================== 8. ACTIVATION CODES (migration 12) =====================
 select pg_temp.chk('admin: issuing a code for a new email provisions a Student', 'authenticated', 'admin@mail.com',
   $s$select 1 from public.admin_issue_activation_code(' Fresh@Mail.com ') c
@@ -437,6 +407,394 @@ select pg_temp.chk('server: match_knowledge finds a published entry by keyword',
 select pg_temp.chk('server: new published entry needs an embedding', 'service_role', null,
   $s$select 1 from public.entries_needing_embedding() where entry_id = '00000000-0000-4000-8000-0000000000f9'$s$, 'rows', 1, null,
   $s$insert into public.knowledge_entries (entry_id, created_by_profile_id, title, content, publication_status) values ('00000000-0000-4000-8000-0000000000f9', '00000000-0000-4000-8000-0000000000a1', 'Zebrafish lab', 'The zebrafish lab is on the third floor.', 'published')$s$);
+
+-- ===================== 10. ENTRY ON/OFF (migration 16) =====================
+select pg_temp.chk('admin: can turn an entry off', 'authenticated', 'admin@mail.com',
+  $s$update public.knowledge_entries set is_enabled=false where entry_id='00000000-0000-4000-8000-0000000000f1'$s$, 'rows', 1);
+select pg_temp.chk('student: cannot turn an entry off', 'authenticated', 'student@mail.com',
+  $s$update public.knowledge_entries set is_enabled=false where entry_id='00000000-0000-4000-8000-0000000000f1'$s$, 'rows', 0);
+select pg_temp.chk('visitor: turned-off entry is not retrievable', 'anon', null,
+  $s$select * from public.get_published_knowledge('enrollment')$s$, 'rows', 0, null,
+  $s$update public.knowledge_entries set is_enabled=false where entry_id='00000000-0000-4000-8000-0000000000f1'$s$);
+select pg_temp.chk('server: match_knowledge skips a turned-off entry', 'service_role', null,
+  $s$select 1 from public.match_knowledge('zebrafish lab') where entry_id = '00000000-0000-4000-8000-0000000000f9'$s$, 'rows', 0, null,
+  $s$insert into public.knowledge_entries (entry_id, created_by_profile_id, title, content, publication_status, is_enabled) values ('00000000-0000-4000-8000-0000000000f9', '00000000-0000-4000-8000-0000000000a1', 'Zebrafish lab', 'The zebrafish lab is on the third floor.', 'published', false)$s$);
+
+-- ===================== 11. ENTRY IMAGES (migration 17) =====================
+select pg_temp.chk('admin: can attach an image to an entry', 'authenticated', 'admin@mail.com',
+  $s$update public.knowledge_entries set image_id='00000000-0000-4000-8000-000000000171' where entry_id='00000000-0000-4000-8000-0000000000f1'$s$, 'rows', 1, null,
+  $s$insert into public.knowledge_images (image_id, size_bytes, uploaded_by_profile_id, created_at) values ('00000000-0000-4000-8000-000000000171', 1000, '00000000-0000-4000-8000-0000000000a1', now() - interval '2 hours')$s$);
+select pg_temp.chk('admin: cannot read the image table', 'authenticated', 'admin@mail.com',
+  $s$select * from public.knowledge_images$s$, 'error', null, 'permission denied');
+select pg_temp.chk('admin: cannot reserve image storage directly', 'authenticated', 'admin@mail.com',
+  $s$select public.reserve_image('00000000-0000-4000-8000-000000000172', '00000000-0000-4000-8000-0000000000a1', 100000)$s$, 'error', null, 'permission denied');
+select pg_temp.chk('visitor: cannot reserve image storage', 'anon', null,
+  $s$select public.reserve_image('00000000-0000-4000-8000-000000000172', '00000000-0000-4000-8000-0000000000a1', 100000)$s$, 'error', null, 'permission denied');
+select pg_temp.chk('server: reserves image storage', 'service_role', null,
+  $s$select 1 where public.reserve_image('00000000-0000-4000-8000-000000000172', '00000000-0000-4000-8000-0000000000a1', 100000)$s$, 'rows', 1);
+select pg_temp.chk('server: refuses an image past the 9 GB limit', 'service_role', null,
+  $s$select 1 where public.reserve_image('00000000-0000-4000-8000-000000000172', '00000000-0000-4000-8000-0000000000a1', 100000)$s$, 'rows', 0, null,
+  $s$insert into public.knowledge_images (image_id, size_bytes, uploaded_by_profile_id) select gen_random_uuid(), 1048576, '00000000-0000-4000-8000-0000000000a1' from generate_series(1, 8583)$s$);
+select pg_temp.chk('server: lists an old image no entry uses', 'service_role', null,
+  $s$select 1 from public.unused_images() where image_id='00000000-0000-4000-8000-000000000171'$s$, 'rows', 1, null,
+  $s$insert into public.knowledge_images (image_id, size_bytes, uploaded_by_profile_id, created_at) values ('00000000-0000-4000-8000-000000000171', 1000, '00000000-0000-4000-8000-0000000000a1', now() - interval '2 hours')$s$);
+select pg_temp.chk('server: an image in use is not listed as unused', 'service_role', null,
+  $s$select 1 from public.unused_images() where image_id='00000000-0000-4000-8000-000000000171'$s$, 'rows', 0, null,
+  $s$insert into public.knowledge_images (image_id, size_bytes, uploaded_by_profile_id, created_at) values ('00000000-0000-4000-8000-000000000171', 1000, '00000000-0000-4000-8000-0000000000a1', now() - interval '2 hours'); update public.knowledge_entries set image_id='00000000-0000-4000-8000-000000000171' where entry_id='00000000-0000-4000-8000-0000000000f1'$s$);
+
+-- ===================== 12. PRIVATE MESSAGES (migration 18) =====================
+select pg_temp.chk('student: sending does not log the message', 'postgres', null,
+  $s$select 1 from public.interaction_logs where question_text = 'I feel so tired lately'$s$, 'rows', 0, null,
+  $s$select set_config('request.jwt.claims','{"email":"student@mail.com","role":"authenticated"}',true), (public.send_student_message('I feel so tired lately')).message_id$s$);
+select pg_temp.chk('server: logs an ordinary question once', 'postgres', null,
+  $s$select 1 from public.interaction_logs where question_text = 'Where is the clinic?' and message_id = '00000000-0000-4000-8000-000000000181'$s$, 'rows', 1, null,
+  $s$do $d$ begin
+       insert into public.messages (message_id, conversation_id, sender_type, content)
+       values ('00000000-0000-4000-8000-000000000181', '00000000-0000-4000-8000-0000000000c1', 'student', 'Where is the clinic?');
+       perform public.log_student_question('00000000-0000-4000-8000-000000000181', true);
+       perform public.log_student_question('00000000-0000-4000-8000-000000000181', true);
+     end $d$$s$);
+select pg_temp.chk('server: an answered question is not an unanswered inquiry', 'postgres', null,
+  $s$select 1 from public.unanswered_inquiries where message_id = '00000000-0000-4000-8000-000000000181'$s$, 'rows', 0, null,
+  $s$do $d$ begin
+       insert into public.messages (message_id, conversation_id, sender_type, content)
+       values ('00000000-0000-4000-8000-000000000181', '00000000-0000-4000-8000-0000000000c1', 'student', 'Where is the clinic?');
+       perform public.log_student_question('00000000-0000-4000-8000-000000000181', true);
+     end $d$$s$);
+select pg_temp.chk('server: an unanswered question is also recorded for review', 'postgres', null,
+  $s$select 1 from public.unanswered_inquiries where message_id = '00000000-0000-4000-8000-000000000181'$s$, 'rows', 1, null,
+  $s$do $d$ begin
+       insert into public.messages (message_id, conversation_id, sender_type, content)
+       values ('00000000-0000-4000-8000-000000000181', '00000000-0000-4000-8000-0000000000c1', 'student', 'Where is the clinic?');
+       perform public.log_student_question('00000000-0000-4000-8000-000000000181', false);
+     end $d$$s$);
+select pg_temp.chk('server: cannot log an unknown message', 'service_role', null,
+  $s$select public.log_student_question(gen_random_uuid(), true)$s$, 'error', null, 'not_found');
+select pg_temp.chk('student: cannot call log_student_question', 'authenticated', 'student@mail.com',
+  $s$select public.log_student_question('00000000-0000-4000-8000-0000000000d1', true)$s$, 'error', null, 'permission denied');
+
+-- ===================== 13. STUDENT DETAILS AND PASSWORD RESET (migration 19) =====================
+select pg_temp.chk('student: saves own details, trimmed', 'authenticated', 'student@mail.com',
+  $s$select 1 from public.save_my_details('  Jo   Cruz ', '  ') d where d.nickname = 'Jo Cruz' and d.about_me is null$s$, 'rows', 1);
+select pg_temp.chk('student: reads own details', 'authenticated', 'student@mail.com',
+  $s$select * from public.student_details$s$, 'rows', 1, null,
+  $s$insert into public.student_details (profile_id, nickname) values ('00000000-0000-4000-8000-0000000000b1', 'Jo')$s$);
+select pg_temp.chk('student: cannot read the details of another Student', 'authenticated', 'student@mail.com',
+  $s$select * from public.student_details where nickname = 'Other'$s$, 'rows', 0, null,
+  $s$insert into public.student_details (profile_id, nickname) values ('00000000-0000-4000-8000-0000000000b2', 'Other')$s$);
+select pg_temp.chk('admin: cannot read Student details', 'authenticated', 'admin@mail.com',
+  $s$select * from public.student_details$s$, 'rows', 0, null,
+  $s$insert into public.student_details (profile_id, nickname) values ('00000000-0000-4000-8000-0000000000b1', 'Jo')$s$);
+select pg_temp.chk('visitor: cannot read Student details', 'anon', null,
+  $s$select * from public.student_details$s$, 'error', null, 'permission denied');
+select pg_temp.chk('student: cannot write the details table directly', 'authenticated', 'student@mail.com',
+  $s$insert into public.student_details (profile_id, nickname) values ('00000000-0000-4000-8000-0000000000b1', 'Jo')$s$, 'error', null, 'permission denied');
+select pg_temp.chk('student: long about me rejected', 'authenticated', 'student@mail.com',
+  $s$select public.save_my_details('Jo', repeat('a', 301))$s$, 'error', null, 'invalid_input');
+select pg_temp.chk('admin: cannot save Student details', 'authenticated', 'admin@mail.com',
+  $s$select public.save_my_details('Jo', null)$s$, 'error', null, 'forbidden');
+select pg_temp.chk('student: saving details keeps the photo', 'postgres', null,
+  $s$select 1 from public.student_details where nickname = 'New' and photo_id = '00000000-0000-4000-8000-000000000191'$s$, 'rows', 1, null,
+  $s$do $d$ begin
+       perform public.reserve_image('00000000-0000-4000-8000-000000000191', '00000000-0000-4000-8000-0000000000b1', 1000, true);
+       insert into public.student_details (profile_id, photo_id) values ('00000000-0000-4000-8000-0000000000b1', '00000000-0000-4000-8000-000000000191');
+       perform set_config('request.jwt.claims','{"email":"student@mail.com","role":"authenticated"}',true);
+       perform public.save_my_details('New', null);
+     end $d$$s$);
+select pg_temp.chk('server: a profile photo is not listed as unused', 'service_role', null,
+  $s$select 1 from public.unused_images() where image_id = '00000000-0000-4000-8000-000000000191'$s$, 'rows', 0, null,
+  $s$do $d$ begin
+       insert into public.knowledge_images (image_id, size_bytes, uploaded_by_profile_id, created_at, is_private)
+       values ('00000000-0000-4000-8000-000000000191', 1000, '00000000-0000-4000-8000-0000000000b1', now() - interval '2 hours', true);
+       insert into public.student_details (profile_id, photo_id) values ('00000000-0000-4000-8000-0000000000b1', '00000000-0000-4000-8000-000000000191');
+     end $d$$s$);
+select pg_temp.chk('admin: issues a one-day reset code for an active Student', 'authenticated', 'admin@mail.com',
+  $s$select 1 from public.admin_issue_activation_code('student@mail.com', true) c where c.expires_at <= now() + interval '1 day'$s$, 'rows', 1);
+select pg_temp.chk('admin: no reset code for a Student who has not activated', 'authenticated', 'admin@mail.com',
+  $s$select * from public.admin_issue_activation_code('newstudent@mail.com', true)$s$, 'error', null, 'only an active Student');
+select pg_temp.chk('admin: no reset code for an Admin', 'authenticated', 'admin@mail.com',
+  $s$select * from public.admin_issue_activation_code('admin@mail.com', true)$s$, 'error', null, 'only an active Student');
+select pg_temp.chk('student: cannot issue a reset code', 'authenticated', 'student@mail.com',
+  $s$select * from public.admin_issue_activation_code('student@mail.com', true)$s$, 'error', null, 'forbidden');
+select pg_temp.chk('server: a reset code works once and keeps the activation date', 'service_role', null,
+  $s$select 1 from public.profiles where email = 'student@mail.com' and activated_at = '2026-01-02 00:00+00' and account_status = 'active' and not exists (select 1 from public.activation_codes a where a.profile_id = profiles.profile_id)$s$, 'rows', 1, null,
+  $s$do $d$ begin
+       update public.profiles set activated_at = '2026-01-02 00:00+00' where email = 'student@mail.com';
+       insert into public.activation_codes (profile_id, code_hash, expires_at, issued_by_profile_id)
+       values ('00000000-0000-4000-8000-0000000000b1', extensions.crypt('ABCD2345', extensions.gen_salt('bf', 4)), now() + interval '1 day', '00000000-0000-4000-8000-0000000000a1');
+       if not public.activation_code_matches('student@mail.com', 'ABCD-2345') then raise exception 'code does not match'; end if;
+       perform public.complete_activation('student@mail.com');
+     end $d$$s$);
+
+-- ===================== 14. STUDENT IDS AND IMPORT (migration 20) =====================
+select pg_temp.chk('profiles: student_id must be unique', 'postgres', null,
+  $s$update public.profiles set student_id = '02000111111' where email in ('student@mail.com','newstudent@mail.com')$s$, 'error', null, 'duplicate key');
+select pg_temp.chk('profiles: an Admin has no student_id', 'postgres', null,
+  $s$update public.profiles set student_id = '02000111111' where email = 'admin@mail.com'$s$, 'error', null, 'check constraint');
+select pg_temp.chk('admin: check finds each problem in a list', 'authenticated', 'admin@mail.com',
+  $s$select 1 from jsonb_array_elements(public.admin_check_students('[
+       {"email":"","student_id":"0200"}, {"email":"bad","student_id":"0201"},
+       {"email":"=x@sti.test","student_id":"0202"}, {"email":"a@sti.test","student_id":""},
+       {"email":"b@sti.test","student_id":"2.00E+10"},
+       {"email":"c@sti.test","student_id":"0203"}, {"email":"c@sti.test","student_id":"0204"},
+       {"email":"d@sti.test","student_id":"0205"}, {"email":"e@sti.test","student_id":"0205"},
+       {"email":"admin@mail.com","student_id":"0206"},
+       {"email":"f@sti.test","student_id":"0299"}]')) r
+     where r ->> 'status' = 'error' and r ->> 'note' is not null$s$, 'rows', 11, null,
+  $s$update public.profiles set student_id = '0299' where email = 'student@mail.com'$s$);
+select pg_temp.chk('admin: check sorts good rows by what an import does', 'authenticated', 'admin@mail.com',
+  $s$select 1 where (select string_agg(r ->> 'status', ',' order by n) from jsonb_array_elements(public.admin_check_students('[
+       {"email":" New@STI.test ","student_id":" 0200 111 "}, {"email":"new@sti.test","student_id":"0200111"},
+       {"email":"student@mail.com","student_id":"0299"}, {"email":"newstudent@mail.com","student_id":"0298"}]'))
+       with ordinality t (r, n)) = 'new,duplicate,active,no_code'$s$, 'rows', 1, null,
+  $s$do $d$ begin
+       update public.profiles set student_id = '0299' where email = 'student@mail.com';
+       update public.profiles set account_status = 'provisioned', activated_at = null where email = 'newstudent@mail.com';
+       delete from public.activation_codes;
+     end $d$$s$);
+select pg_temp.chk('admin: import adds a Student with ID and a working code', 'postgres', null,
+  $s$select 1 from public.profiles where email = 'new@sti.test' and student_id = '0200111' and account_status = 'provisioned'$s$, 'rows', 1, null,
+  $s$do $d$ declare r jsonb; begin
+       perform set_config('request.jwt.claims','{"email":"admin@mail.com","role":"authenticated"}',true);
+       r := public.admin_import_students('[{"email":"new@sti.test","student_id":"0200111"}]') -> 0;
+       if not public.activation_code_matches('new@sti.test', r ->> 'code') then raise exception 'code does not match'; end if;
+       if public.admin_check_students('[{"email":"new@sti.test","student_id":"0200111"}]') -> 0 ->> 'status' <> 'has_code' then raise exception 'not has_code'; end if;
+     end $d$$s$);
+select pg_temp.chk('admin: import saves the ID of an active Student without a code', 'postgres', null,
+  $s$select 1 from public.profiles p where p.email = 'student@mail.com' and p.student_id = '0299' and p.account_status = 'active'
+     and not exists (select 1 from public.activation_codes a where a.profile_id = p.profile_id)$s$, 'rows', 1, null,
+  $s$do $d$ begin
+       delete from public.activation_codes;
+       perform set_config('request.jwt.claims','{"email":"admin@mail.com","role":"authenticated"}',true);
+       if public.admin_import_students('[{"email":"student@mail.com","student_id":"0299"}]') -> 0 ? 'code' then raise exception 'got a code'; end if;
+     end $d$$s$);
+select pg_temp.chk('admin: import skips a row with a problem', 'authenticated', 'admin@mail.com',
+  $s$select 1 from jsonb_array_elements(public.admin_import_students('[{"email":"bad","student_id":"0200"}]')) r where r ->> 'status' = 'error' and not r ? 'code'$s$, 'rows', 1);
+select pg_temp.chk('admin: import takes up to 50 rows', 'authenticated', 'admin@mail.com',
+  $s$select public.admin_import_students((select jsonb_agg(jsonb_build_object('email', 's' || g || '@sti.test', 'student_id', '0200' || g)) from generate_series(1, 51) g))$s$, 'error', null, 'up to 50');
+select pg_temp.chk('admin: student list is searched by student ID', 'authenticated', 'admin@mail.com',
+  $s$select * from public.admin_list_students('abc-29') where email = 'student@mail.com'$s$, 'rows', 1, null,
+  $s$update public.profiles set student_id = 'ABC-299' where email = 'student@mail.com'$s$);
+select pg_temp.chk('student: cannot check a list', 'authenticated', 'student@mail.com',
+  $s$select public.admin_check_students('[{"email":"x@sti.test","student_id":"0200"}]')$s$, 'error', null, 'forbidden');
+select pg_temp.chk('student: cannot import', 'authenticated', 'student@mail.com',
+  $s$select public.admin_import_students('[{"email":"x@sti.test","student_id":"0200"}]')$s$, 'error', null, 'forbidden');
+select pg_temp.chk('visitor: cannot import', 'anon', null,
+  $s$select public.admin_import_students('[{"email":"x@sti.test","student_id":"0200"}]')$s$, 'error', null, 'permission denied');
+
+-- ===================== 15. DELETE AND CONTEXT LOGS (migration 21) =====================
+-- d1 question, d2 its reply, d3 question, d4 its reply; logs b11 (d1), b12 (d3), b13 (visitor)
+select pg_temp.chk('delete: the OASSIS reply is hidden with the message', 'authenticated', 'student@mail.com',
+  $s$select * from public.get_my_messages() where message_id in ('00000000-0000-4000-8000-0000000000d1','00000000-0000-4000-8000-0000000000d2')$s$, 'rows', 0, null,
+  $s$select set_config('request.jwt.claims','{"email":"student@mail.com","role":"authenticated"}',true), (public.archive_my_message('00000000-0000-4000-8000-0000000000d1')).message_id$s$);
+select pg_temp.chk('delete: other messages stay', 'authenticated', 'student@mail.com',
+  $s$select * from public.get_my_messages() where message_id in ('00000000-0000-4000-8000-0000000000d3','00000000-0000-4000-8000-0000000000d4')$s$, 'rows', 2, null,
+  $s$select set_config('request.jwt.claims','{"email":"student@mail.com","role":"authenticated"}',true), (public.archive_my_message('00000000-0000-4000-8000-0000000000d1')).message_id$s$);
+select pg_temp.chk('delete: the Admin log keeps its copy', 'postgres', null,
+  $s$select 1 from public.interaction_logs where message_id = '00000000-0000-4000-8000-0000000000d1'$s$, 'rows', 1, null,
+  $s$select set_config('request.jwt.claims','{"email":"student@mail.com","role":"authenticated"}',true), (public.archive_my_message('00000000-0000-4000-8000-0000000000d1')).message_id$s$);
+select pg_temp.chk('server: the logged answer is kept', 'postgres', null,
+  $s$select 1 from public.interaction_logs where message_id = '00000000-0000-4000-8000-000000000181' and answer_text = 'Second floor.' and answered$s$, 'rows', 1, null,
+  $s$do $d$ begin
+       insert into public.messages (message_id, conversation_id, sender_type, content)
+       values ('00000000-0000-4000-8000-000000000181', '00000000-0000-4000-8000-0000000000c1', 'student', 'Where is the clinic?');
+       perform public.log_student_question('00000000-0000-4000-8000-000000000181', true, 'Second floor.');
+     end $d$$s$);
+select pg_temp.chk('claim: a conversation quiet for 9 minutes is left alone', 'service_role', null,
+  $s$select 1 where public.claim_quiet_conversation() is not null$s$, 'rows', 0, null,
+  $s$do $d$ begin
+       update public.interaction_logs set session_id = null;
+       update public.conversations set last_activity_at = now() - interval '9 minutes';
+     end $d$$s$);
+select pg_temp.chk('claim: a quiet conversation returns its questions in order', 'service_role', null,
+  $s$select 1 from (select public.claim_quiet_conversation() as j offset 0) t
+     where jsonb_array_length(j -> 'logs') = 2 and j -> 'logs' -> 0 ->> 'log_id' = '00000000-0000-4000-8000-000000000b11'$s$, 'rows', 1, null,
+  $s$do $d$ begin
+       update public.interaction_logs set session_id = null;
+       update public.conversations set last_activity_at = now() - interval '11 minutes';
+     end $d$$s$);
+select pg_temp.chk('claim: two runs do not take the same conversation', 'service_role', null,
+  $s$select 1 where public.claim_quiet_conversation() is not null$s$, 'rows', 0, null,
+  $s$do $d$ begin
+       update public.interaction_logs set session_id = null;
+       update public.conversations set last_activity_at = now() - interval '11 minutes';
+       perform public.claim_quiet_conversation();
+     end $d$$s$);
+select pg_temp.chk('claim: personal messages that are not logged are never returned', 'service_role', null,
+  $s$select 1 from (select public.claim_quiet_conversation()::text as j offset 0) t where j is not null and j not ilike '%lonely%'$s$, 'rows', 1, null,
+  $s$do $d$ begin
+       insert into public.messages (conversation_id, sender_type, content, sent_at)
+       values ('00000000-0000-4000-8000-0000000000c1', 'student', 'I feel lonely', '2026-10-05 09:02+00');
+       update public.interaction_logs set session_id = null;
+       update public.conversations set last_activity_at = now() - interval '11 minutes';
+     end $d$$s$);
+select pg_temp.chk('save: two topics become two context logs', 'postgres', null,
+  $s$select 1 from public.chat_sessions s join public.interaction_logs l using (session_id) where s.title in ('Enrollment','Gym hours') and s.ended_at = l.recorded_at$s$, 'rows', 2, null,
+  $s$do $d$ begin
+       update public.interaction_logs set session_id = null;
+       perform public.save_context_logs('00000000-0000-4000-8000-0000000000c1', null,
+         '[{"title":"Enrollment","summary":"S","keywords":["enrollment"],"log_ids":["00000000-0000-4000-8000-000000000b11"]},
+           {"title":"Gym hours","summary":"S","keywords":["gym"],"log_ids":["00000000-0000-4000-8000-000000000b12"]}]');
+     end $d$$s$);
+select pg_temp.chk('save: a continued topic updates the same context log', 'postgres', null,
+  $s$select 1 from public.chat_sessions where session_id = '00000000-0000-4000-8000-000000000c11' and title = 'Updated' and ended_at = now() - interval '1 minute'
+     and (select count(*) from public.interaction_logs where session_id = '00000000-0000-4000-8000-000000000c11') = 3$s$, 'rows', 1, null,
+  $s$do $d$ declare v_log uuid; begin
+       insert into public.messages (message_id, conversation_id, sender_type, content)
+       values ('00000000-0000-4000-8000-000000000181', '00000000-0000-4000-8000-0000000000c1', 'student', 'How much?');
+       insert into public.interaction_logs (message_id, question_text, recorded_at)
+       values ('00000000-0000-4000-8000-000000000181', 'How much?', now() - interval '1 minute') returning log_id into v_log;
+       perform public.save_context_logs('00000000-0000-4000-8000-0000000000c1', '00000000-0000-4000-8000-000000000c11',
+         jsonb_build_array(jsonb_build_object('title','Updated','summary','S','keywords','[]'::jsonb,'log_ids',jsonb_build_array(v_log),'continues',true)));
+     end $d$$s$);
+select pg_temp.chk('save: a Visitor question is never put in a Student log', 'postgres', null,
+  $s$select 1 from public.interaction_logs where log_id = '00000000-0000-4000-8000-000000000b13' and session_id is not null$s$, 'rows', 0, null,
+  $s$select public.save_context_logs('00000000-0000-4000-8000-0000000000c1', null,
+       '[{"title":"X","summary":"S","keywords":[],"log_ids":["00000000-0000-4000-8000-000000000b13"]}]')$s$);
+select pg_temp.chk('admin: one row per context log, plus the Visitor question', 'authenticated', 'admin@mail.com',
+  $s$select * from public.admin_search_logs()$s$, 'rows', 2);
+select pg_temp.chk('admin: a context log shows its counts and Student', 'authenticated', 'admin@mail.com',
+  $s$select 1 from public.admin_search_logs() where title = 'Enrollment and gym schedule' and question_count = 2 and unanswered_count = 1 and student_email = 'student@mail.com'$s$, 'rows', 1);
+select pg_temp.chk('admin: search finds a word inside a question', 'authenticated', 'admin@mail.com',
+  $s$select * from public.admin_search_logs('PARKING')$s$, 'rows', 1);
+select pg_temp.chk('admin: search finds a Student ID', 'authenticated', 'admin@mail.com',
+  $s$select * from public.admin_search_logs('0200-77')$s$, 'rows', 1, null,
+  $s$update public.profiles set student_id = '0200-7788' where email = 'student@mail.com'$s$);
+select pg_temp.chk('admin: search finds an email', 'authenticated', 'admin@mail.com',
+  $s$select * from public.admin_search_logs('student@mail')$s$, 'rows', 1);
+select pg_temp.chk('admin: search with no match', 'authenticated', 'admin@mail.com',
+  $s$select * from public.admin_search_logs('zzz')$s$, 'rows', 0);
+select pg_temp.chk('admin: Visitor filter stays anonymous', 'authenticated', 'admin@mail.com',
+  $s$select * from public.admin_search_logs(p_source => 'visitor') where student_email is null and student_id is null$s$, 'rows', 1);
+select pg_temp.chk('admin: unanswered filter with Students', 'authenticated', 'admin@mail.com',
+  $s$select * from public.admin_search_logs(p_unanswered => true, p_source => 'student')$s$, 'rows', 1);
+select pg_temp.chk('admin: date filter', 'authenticated', 'admin@mail.com',
+  $s$select * from public.admin_search_logs(p_from => '2026-10-05 10:00+00', p_to => '2026-10-06 00:00+00')$s$, 'rows', 1);
+select pg_temp.chk('admin: next page starts after the last row', 'authenticated', 'admin@mail.com',
+  $s$select n.* from (select * from public.admin_search_logs(p_limit => 1)) f, public.admin_search_logs(p_before => f.ended_at, p_before_id => f.id) n where n.id <> f.id$s$, 'rows', 1);
+select pg_temp.chk('admin: opens the questions of a context log', 'authenticated', 'admin@mail.com',
+  $s$select * from public.admin_get_log_items('00000000-0000-4000-8000-000000000c11')$s$, 'rows', 2);
+select pg_temp.chk('admin: opens a Visitor question', 'authenticated', 'admin@mail.com',
+  $s$select * from public.admin_get_log_items('00000000-0000-4000-8000-000000000b13')$s$, 'rows', 1);
+select pg_temp.chk('student: cannot search the logs', 'authenticated', 'student@mail.com',
+  $s$select * from public.admin_search_logs()$s$, 'error', null, 'forbidden');
+select pg_temp.chk('student: cannot open a log', 'authenticated', 'student@mail.com',
+  $s$select * from public.admin_get_log_items('00000000-0000-4000-8000-000000000c11')$s$, 'error', null, 'forbidden');
+select pg_temp.chk('visitor: cannot search the logs', 'anon', null,
+  $s$select * from public.admin_search_logs()$s$, 'error', null, 'permission denied');
+select pg_temp.chk('admin: cannot write context logs', 'authenticated', 'admin@mail.com',
+  $s$select public.save_context_logs('00000000-0000-4000-8000-0000000000c1', null, '[]')$s$, 'error', null, 'permission denied');
+
+-- ===================== 16. STUDENT MEMORY AND SUGGESTED TOPICS (migration 22) =====================
+-- d1 and d3 are messages of student@mail.com (b1); newstudent@mail.com is b2
+select pg_temp.chk('memory: the Student reads their own', 'authenticated', 'student@mail.com',
+  $s$select * from public.student_memories where content = '2nd year BSIT student'$s$, 'rows', 1, null,
+  $s$select public.save_student_memories('00000000-0000-4000-8000-0000000000d1', '[{"text":"2nd year BSIT student"}]')$s$);
+select pg_temp.chk('memory: another Student sees nothing', 'authenticated', 'newstudent@mail.com',
+  $s$select * from public.student_memories$s$, 'rows', 0, null,
+  $s$do $d$ begin
+       update public.profiles set account_status = 'active', activated_at = now() where email = 'newstudent@mail.com';
+       perform public.save_student_memories('00000000-0000-4000-8000-0000000000d1', '[{"text":"2nd year BSIT student"}]');
+     end $d$$s$);
+select pg_temp.chk('memory: an Admin sees nothing', 'authenticated', 'admin@mail.com',
+  $s$select * from public.student_memories$s$, 'rows', 0, null,
+  $s$select public.save_student_memories('00000000-0000-4000-8000-0000000000d1', '[{"text":"2nd year BSIT student"}]')$s$);
+select pg_temp.chk('memory: a Visitor cannot read it', 'anon', null,
+  $s$select * from public.student_memories$s$, 'error', null, 'permission denied');
+select pg_temp.chk('memory: a Student cannot write the table', 'authenticated', 'student@mail.com',
+  $s$insert into public.student_memories (profile_id, content) values ('00000000-0000-4000-8000-0000000000b1', 'x')$s$, 'error', null, 'permission denied');
+select pg_temp.chk('memory: a Student cannot call the server save', 'authenticated', 'student@mail.com',
+  $s$select public.save_student_memories('00000000-0000-4000-8000-0000000000d1', '[]')$s$, 'error', null, 'permission denied');
+select pg_temp.chk('memory: an update replaces the old one, and a repeat is kept once', 'postgres', null,
+  $s$select 1 from public.student_memories$s$, 'rows', 1, null,
+  $s$do $d$ declare v_id uuid; begin
+       perform public.save_student_memories('00000000-0000-4000-8000-0000000000d1', '[{"text":"1st year"}]');
+       select memory_id into v_id from public.student_memories;
+       perform public.save_student_memories('00000000-0000-4000-8000-0000000000d3', jsonb_build_array(jsonb_build_object('text','2nd year','replaces',v_id)));
+       perform public.save_student_memories('00000000-0000-4000-8000-0000000000d3', '[{"text":"2ND YEAR"}]');
+     end $d$$s$);
+select pg_temp.chk('memory: cannot replace the memory of another Student', 'postgres', null,
+  $s$select 1 from public.student_memories where memory_id = '00000000-0000-4000-8000-000000000221'$s$, 'rows', 1, null,
+  $s$do $d$ begin
+       insert into public.student_memories (memory_id, profile_id, content) values ('00000000-0000-4000-8000-000000000221', '00000000-0000-4000-8000-0000000000b2', 'Plays chess');
+       perform public.save_student_memories('00000000-0000-4000-8000-0000000000d1', '[{"text":"x","replaces":"00000000-0000-4000-8000-000000000221"}]');
+     end $d$$s$);
+select pg_temp.chk('memory: only the 20 newest are kept', 'postgres', null,
+  $s$select 1 from public.student_memories where content <> 'fact 1'$s$, 'rows', 20, null,
+  $s$select public.save_student_memories('00000000-0000-4000-8000-0000000000d1', (select jsonb_agg(jsonb_build_object('text', 'fact ' || g) order by g) from generate_series(1, 21) g))$s$);
+select pg_temp.chk('memory: nothing is saved when it is off', 'postgres', null,
+  $s$select 1 from public.student_memories$s$, 'rows', 0, null,
+  $s$do $d$ begin
+       perform set_config('request.jwt.claims','{"email":"student@mail.com","role":"authenticated"}',true);
+       perform public.set_my_memory(false);
+       perform public.save_student_memories('00000000-0000-4000-8000-0000000000d1', '[{"text":"x"}]');
+     end $d$$s$);
+select pg_temp.chk('memory: turning it off keeps the nickname', 'postgres', null,
+  $s$select 1 from public.student_details where nickname = 'Jo' and not memory_on$s$, 'rows', 1, null,
+  $s$do $d$ begin
+       perform set_config('request.jwt.claims','{"email":"student@mail.com","role":"authenticated"}',true);
+       perform public.save_my_details('Jo', null);
+       perform public.set_my_memory(false);
+     end $d$$s$);
+select pg_temp.chk('memory: deleting a message deletes what came from it', 'postgres', null,
+  $s$select 1 from public.student_memories where content = 'keep'$s$, 'rows', 1, null,
+  $s$do $d$ begin
+       perform public.save_student_memories('00000000-0000-4000-8000-0000000000d1', '[{"text":"gone"}]');
+       perform public.save_student_memories('00000000-0000-4000-8000-0000000000d3', '[{"text":"keep"}]');
+       perform set_config('request.jwt.claims','{"email":"student@mail.com","role":"authenticated"}',true);
+       perform public.archive_my_message('00000000-0000-4000-8000-0000000000d1');
+       perform public.save_student_memories('00000000-0000-4000-8000-0000000000d1', '[{"text":"late"}]');
+       if (select count(*) from public.student_memories) <> 1 then raise exception 'not forgotten'; end if;
+     end $d$$s$);
+select pg_temp.chk('memory: a Student deletes only their own', 'postgres', null,
+  $s$select 1 from public.student_memories where memory_id = '00000000-0000-4000-8000-000000000221' and (select count(*) from public.student_memories) = 1$s$, 'rows', 1, null,
+  $s$do $d$ begin
+       insert into public.student_memories (memory_id, profile_id, content) values
+         ('00000000-0000-4000-8000-000000000221', '00000000-0000-4000-8000-0000000000b2', 'Plays chess'),
+         ('00000000-0000-4000-8000-000000000222', '00000000-0000-4000-8000-0000000000b1', 'Plays guitar');
+       perform set_config('request.jwt.claims','{"email":"student@mail.com","role":"authenticated"}',true);
+       if public.delete_my_memories('{00000000-0000-4000-8000-000000000221,00000000-0000-4000-8000-000000000222}') <> 1 then raise exception 'wrong count'; end if;
+     end $d$$s$);
+select pg_temp.chk('memory: an Admin has none to delete', 'authenticated', 'admin@mail.com',
+  $s$select public.delete_my_memories('{}')$s$, 'error', null, 'forbidden');
+
+select pg_temp.chk('topics: new questions are returned', 'service_role', null,
+  $s$select 1 where jsonb_array_length(public.get_topic_candidates() -> 'questions') = 2$s$, 'rows', 1);
+select pg_temp.chk('topics: nothing to do until a new question comes', 'service_role', null,
+  $s$select 1 where public.get_topic_candidates() is null$s$, 'rows', 1, null,
+  $s$select public.save_topic_suggestions((select array_agg(inquiry_id) from public.unanswered_inquiries), '[]')$s$);
+select pg_temp.chk('topics: one question does not make a topic', 'postgres', null,
+  $s$select 1 from public.topic_suggestions$s$, 'rows', 0, null,
+  $s$select public.save_topic_suggestions('{00000000-0000-4000-8000-000000000a11}', '[{"title":"Gym","inquiry_ids":["00000000-0000-4000-8000-000000000a11"]}]')$s$);
+select pg_temp.chk('topics: the Admin sees a topic with its questions', 'authenticated', 'admin@mail.com',
+  $s$select 1 from public.admin_get_topic_suggestions() where title = 'Campus access' and question_count = 2 and jsonb_array_length(questions) = 2$s$, 'rows', 1, null,
+  $s$select public.save_topic_suggestions('{00000000-0000-4000-8000-000000000a11,00000000-0000-4000-8000-000000000a12}', '[{"title":"Campus access","inquiry_ids":["00000000-0000-4000-8000-000000000a11","00000000-0000-4000-8000-000000000a12"]}]')$s$);
+select pg_temp.chk('topics: suggesting never adds a knowledge entry', 'postgres', null,
+  $s$select 1 from public.knowledge_entries where title = 'Campus access'$s$, 'rows', 0, null,
+  $s$select public.save_topic_suggestions('{00000000-0000-4000-8000-000000000a11,00000000-0000-4000-8000-000000000a12}', '[{"title":"Campus access","inquiry_ids":["00000000-0000-4000-8000-000000000a11","00000000-0000-4000-8000-000000000a12"]}]')$s$);
+select pg_temp.chk('topics: an open topic takes one more question', 'postgres', null,
+  $s$select 1 from public.unanswered_inquiries where suggestion_id = '00000000-0000-4000-8000-000000000231'$s$, 'rows', 1, null,
+  $s$do $d$ begin
+       insert into public.topic_suggestions (suggestion_id, title) values ('00000000-0000-4000-8000-000000000231', 'Gym');
+       perform public.save_topic_suggestions('{00000000-0000-4000-8000-000000000a11}', '[{"suggestion_id":"00000000-0000-4000-8000-000000000231","title":"Gym","inquiry_ids":["00000000-0000-4000-8000-000000000a11"]}]');
+     end $d$$s$);
+select pg_temp.chk('topics: answering one closes its questions with the entry', 'postgres', null,
+  $s$select 1 from public.unanswered_inquiries where resolved_entry_id = '00000000-0000-4000-8000-0000000000f1'$s$, 'rows', 2, null,
+  $s$do $d$ begin
+       insert into public.topic_suggestions (suggestion_id, title) values ('00000000-0000-4000-8000-000000000231', 'Gym');
+       update public.unanswered_inquiries set suggestion_id = '00000000-0000-4000-8000-000000000231';
+       perform set_config('request.jwt.claims','{"email":"admin@mail.com","role":"authenticated"}',true);
+       perform public.admin_resolve_topic('00000000-0000-4000-8000-000000000231', '00000000-0000-4000-8000-0000000000f1');
+     end $d$$s$);
+select pg_temp.chk('topics: a closed topic cannot be closed again', 'authenticated', 'admin@mail.com',
+  $s$select public.admin_resolve_topic('00000000-0000-4000-8000-000000000231')$s$, 'error', null, 'open topic',
+  $s$insert into public.topic_suggestions (suggestion_id, title, resolved_at) values ('00000000-0000-4000-8000-000000000231', 'Gym', now())$s$);
+select pg_temp.chk('topics: a Student cannot read them', 'authenticated', 'student@mail.com',
+  $s$select * from public.admin_get_topic_suggestions()$s$, 'error', null, 'forbidden');
+select pg_temp.chk('topics: a Student cannot close one', 'authenticated', 'student@mail.com',
+  $s$select public.admin_resolve_topic('00000000-0000-4000-8000-000000000231')$s$, 'error', null, 'forbidden');
+select pg_temp.chk('topics: an Admin cannot call the server save', 'authenticated', 'admin@mail.com',
+  $s$select public.save_topic_suggestions('{}', '[]')$s$, 'error', null, 'permission denied');
 
 -- ===================== runner =====================
 create function pg_temp.run_checks()

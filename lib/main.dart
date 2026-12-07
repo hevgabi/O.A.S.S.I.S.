@@ -2,18 +2,19 @@ import 'package:flutter/material.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
 import 'app_routes.dart';
-import 'screens/admin/interaction_logs_screen.dart';
-import 'screens/admin/knowledge_base_screen.dart';
-import 'screens/admin/unanswered_inquiries_screen.dart';
+import 'screens/admin/admin_screen.dart';
 import 'screens/activate_account_screen.dart';
 import 'screens/entry_screen.dart';
+import 'screens/profile_screen.dart';
 import 'screens/splash_screen.dart';
 import 'screens/student_chat_screen.dart';
 import 'screens/visitor_chat_screen.dart';
 import 'services/admin_service.dart';
 import 'services/auth_service.dart';
 import 'services/chat_service.dart';
+import 'services/fox_setting.dart';
 import 'services/knowledge_base_service.dart';
+import 'services/profile_service.dart';
 import 'theme/app_theme.dart';
 
 Future<void> main() async {
@@ -35,8 +36,10 @@ Future<void> main() async {
     KnowledgeBaseService.instance.configure(Supabase.instance.client);
     VisitorReplyService.instance.configure(Supabase.instance.client);
     AdminService.instance.configure(Supabase.instance.client);
+    ProfileService.instance.configure(Supabase.instance.client);
   }
 
+  await FoxSetting.load();
   runApp(const MyApp());
 }
 
@@ -82,9 +85,11 @@ class MyApp extends StatelessWidget {
       ),
       AppRoutes.visitorChat => const VisitorChatScreen(),
       AppRoutes.studentChat => const StudentChatScreen(),
-      AppRoutes.knowledgeBase => const KnowledgeBaseScreen(),
-      AppRoutes.unansweredInquiries => const UnansweredInquiriesScreen(),
-      AppRoutes.interactionLogs => const InteractionLogsScreen(),
+      AppRoutes.profile => const ProfileScreen(),
+      AppRoutes.profileSetup => const ProfileScreen(isSetup: true),
+      AppRoutes.knowledgeBase => const AdminScreen(),
+      AppRoutes.unansweredInquiries => const AdminScreen(initialTab: 1),
+      AppRoutes.interactionLogs => const AdminScreen(initialTab: 2),
       _ => const EntryScreen(),
     };
 
@@ -97,5 +102,10 @@ class MyApp extends StatelessWidget {
     AppRoutes.interactionLogs => true,
     _ => false,
   };
-  bool _isStudentRoute(String routeName) => routeName == AppRoutes.studentChat;
+  bool _isStudentRoute(String routeName) => switch (routeName) {
+    AppRoutes.studentChat ||
+    AppRoutes.profile ||
+    AppRoutes.profileSetup => true,
+    _ => false,
+  };
 }

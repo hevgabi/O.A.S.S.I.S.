@@ -37,6 +37,13 @@ abstract interface class AuthBackend {
     required String password,
   });
 
+  /// Returns null on success.
+  Future<AuthFailure?> changePassword({
+    required String email,
+    required String currentPassword,
+    required String newPassword,
+  });
+
   Future<AppUser?> refreshSession();
 
   Future<void> signOut();
@@ -119,7 +126,7 @@ class DemoAuthBackend implements AuthBackend {
     if (account.status == AccountStatus.disabled) {
       return const AuthResult.failure(AuthFailure.accountDisabled);
     }
-    if (account.status != AccountStatus.provisioned) {
+    if (account.status != AccountStatus.provisioned && code != issued) {
       return const AuthResult.failure(AuthFailure.invalidActivationCode);
     }
 
@@ -128,6 +135,20 @@ class DemoAuthBackend implements AuthBackend {
       ..status = AccountStatus.active;
     issuedCodes.remove(normalizedEmail);
     return AuthResult.success(account.toUser(normalizedEmail));
+  }
+
+  @override
+  Future<AuthFailure?> changePassword({
+    required String email,
+    required String currentPassword,
+    required String newPassword,
+  }) async {
+    final account = _accounts[email]!;
+    if (account.password != currentPassword) {
+      return AuthFailure.invalidCredentials;
+    }
+    account.password = newPassword;
+    return null;
   }
 
   @override
@@ -193,7 +214,48 @@ class SupabaseAuthBackend implements AuthBackend {
     } catch (_) {
       return const AuthResult.failure(AuthFailure.network);
     }
-    return signIn(email: email, password: password);
+    final result = await signIn(email: email, password: password);
+    if (result.isSuccess) await _signOutOtherDevices();
+    return result;
+  }
+
+  /// Signing in again proves the Student knows the current password.
+  @override
+  Future<AuthFailure?> changePassword({
+    required String email,
+    required String currentPassword,
+    required String newPassword,
+  }) async {
+    try {
+      await _client.auth.signInWithPassword(
+        email: email,
+        password: currentPassword,
+      );
+    } on AuthRetryableFetchException {
+      return AuthFailure.network;
+    } on AuthException {
+      return AuthFailure.invalidCredentials;
+    } catch (_) {
+      return AuthFailure.network;
+    }
+    try {
+      await _client.auth.updateUser(UserAttributes(password: newPassword));
+    } on AuthRetryableFetchException {
+      return AuthFailure.network;
+    } catch (_) {
+      return AuthFailure.backend;
+    }
+    await _signOutOtherDevices();
+    return null;
+  }
+
+  /// After a new password, so someone who knew the old one loses access.
+  Future<void> _signOutOtherDevices() async {
+    try {
+      await _client.auth.signOut(scope: SignOutScope.others);
+    } catch (_) {
+      // The password is already changed, so this is not a failure to report.
+    }
   }
 
   @override
@@ -217,6 +279,7 @@ class SupabaseAuthBackend implements AuthBackend {
     return AppUser(
       id: profile['profile_id'] as String,
       email: profile['email'] as String,
+      studentId: profile['student_id'] as String?,
       role: role == 'admin' ? AppUserRole.admin : AppUserRole.student,
       status: switch (status) {
         'active' => AccountStatus.active,
@@ -320,6 +383,20 @@ class AuthService {
     } catch (_) {
       return const AuthResult.failure(AuthFailure.backend);
     }
+  }
+
+  /// Changes the password of the signed-in user. Returns null on success.
+  Future<AuthFailure?> changePassword({
+    required String currentPassword,
+    required String newPassword,
+  }) async {
+    final user = _currentUser;
+    if (user == null) return AuthFailure.signedOut;
+    return _backend.changePassword(
+      email: user.email,
+      currentPassword: currentPassword,
+      newPassword: newPassword,
+    );
   }
 
   Future<bool> refreshSession() async {

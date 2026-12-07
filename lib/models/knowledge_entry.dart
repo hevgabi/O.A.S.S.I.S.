@@ -33,6 +33,9 @@ class KnowledgeEntry {
     this.category = KnowledgeCategory.general,
     this.office,
     this.validUntil,
+    this.enabled = true,
+    this.sourceDocumentId,
+    this.imageId,
   });
 
   final String id;
@@ -48,6 +51,15 @@ class KnowledgeEntry {
 
   /// Last day OASSIS may use the entry. Null means no end date.
   final DateTime? validUntil;
+
+  /// False hides the entry from OASSIS without changing its status.
+  final bool enabled;
+
+  /// The official file this entry was read from, if any.
+  final String? sourceDocumentId;
+
+  /// Image shown under answers that use this entry, if any.
+  final String? imageId;
 
   String get statusLabel => switch (status) {
     KnowledgeEntryStatus.draft => 'Draft',
@@ -74,6 +86,7 @@ class KnowledgeEntry {
     KnowledgeCategory? category,
     String? office,
     DateTime? validUntil,
+    bool? enabled,
   }) => KnowledgeEntry(
     id: id,
     title: title ?? this.title,
@@ -84,5 +97,8 @@ class KnowledgeEntry {
     category: category ?? this.category,
     office: office ?? this.office,
     validUntil: validUntil ?? this.validUntil,
+    enabled: enabled ?? this.enabled,
+    sourceDocumentId: sourceDocumentId,
+    imageId: imageId,
   );
 }

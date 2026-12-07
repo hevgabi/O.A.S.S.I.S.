@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import '../theme/app_colors.dart';
+import '../widgets/fox.dart';
 import '../widgets/oasis_header.dart';
 
 import '../app_routes.dart';
@@ -16,6 +17,7 @@ class _SplashScreenState extends State<SplashScreen>
   late final AnimationController _controller;
   late final Animation<double> _fade;
   late final Animation<double> _scale;
+  FoxMood _foxMood = FoxMood.idle;
 
   @override
   void initState() {
@@ -33,7 +35,10 @@ class _SplashScreenState extends State<SplashScreen>
       end: 1.0,
     ).animate(CurvedAnimation(parent: _controller, curve: Curves.easeOutCubic));
 
-    _controller.forward();
+    // Waves once the fade-in is over, so the whole wave is visible.
+    _controller.forward().then((_) {
+      if (mounted) setState(() => _foxMood = FoxMood.wave);
+    });
 
     Future.delayed(const Duration(milliseconds: 4000), () {
       if (!mounted) return;
@@ -60,32 +65,24 @@ class _SplashScreenState extends State<SplashScreen>
                 opacity: _fade,
                 child: ScaleTransition(
                   scale: _scale,
-                  child: const Column(
+                  child: Column(
                     mainAxisSize: MainAxisSize.min,
                     children: [
-                      Text(
-                        'OASSIS',
-                        style: TextStyle(
-                          fontSize: 56,
-                          fontWeight: FontWeight.w900,
-                          letterSpacing: 2,
-                          color: AppColors.waterDeep,
-                        ),
+                      Fox(
+                        size: 180,
+                        mood: _foxMood,
+                        onMoodDone: () =>
+                            setState(() => _foxMood = FoxMood.idle),
                       ),
-                      SizedBox(height: 8),
-                      Text(
+                      const SizedBox(height: 16),
+                      const OasisLogo(height: 56),
+                      const SizedBox(height: 8),
+                      const Text(
                         'Campus Companion',
                         style: TextStyle(
-                          fontSize: 20,
-                          fontWeight: FontWeight.w500,
-                          letterSpacing: 1.5,
-                          color: AppColors.earth,
+                          fontSize: 16,
+                          color: AppColors.inkMuted,
                         ),
-                      ),
-                      SizedBox(height: 30),
-                      CircularProgressIndicator(
-                        color: AppColors.water,
-                        strokeWidth: 2.5,
                       ),
                     ],
                   ),
@@ -93,7 +90,7 @@ class _SplashScreenState extends State<SplashScreen>
               ),
             ),
           ),
-          const OasisHeader(height: 200, child: SizedBox.shrink()),
+          const OasisScene(height: 220),
         ],
       ),
     );

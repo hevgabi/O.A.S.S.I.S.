@@ -9,14 +9,19 @@
 // itself for the next, so a large file never hits the run time limit.
 // Secrets: GEMINI_API_KEY (required), GEMINI_MODEL (optional).
 import { createClient } from "npm:@supabase/supabase-js@2";
+import { Buffer } from "node:buffer";
 import mammoth from "npm:mammoth@1";
 import { PDFDocument } from "npm:pdf-lib@1";
 import {
+  decodeText,
   EXTRACT_PROMPT,
   EXTRACT_SCHEMA,
   PAGES_PER_PART,
   parseEntries,
+  splitCsv,
+  splitHtml,
   splitText,
+  tidyHtml,
   typeFor,
 } from "./extract.ts";
 
@@ -120,12 +125,23 @@ async function deleteGeminiFile(name: string | null) {
   }).catch(() => {});
 }
 
-async function fileText(bytes: Uint8Array, type: string) {
-  const text = type.startsWith("text/")
-    ? new TextDecoder().decode(bytes)
-    : (await mammoth.extractRawText({ arrayBuffer: bytes.buffer })).value;
-  if (!text.trim()) throw new FileError("The file has no readable text.");
-  return text;
+/** The text of a file that is not a PDF, in parts. Tables keep their rows. */
+async function fileParts(bytes: Uint8Array, type: string) {
+  let parts: string[];
+  if (type === "text/csv") {
+    parts = splitCsv(decodeText(bytes));
+  } else if (type.startsWith("text/")) {
+    parts = splitText(decodeText(bytes));
+  } else {
+    const { value } = await mammoth.convertToHtml(
+      { buffer: Buffer.from(bytes) },
+      { convertImage: mammoth.images.imgElement(() => Promise.resolve({ src: "" })) },
+    );
+    const html = tidyHtml(value);
+    parts = html.replace(/<[^>]*>/g, "").trim() ? splitHtml(html) : [];
+  }
+  if (parts.length === 0) throw new FileError("The file has no readable text.");
+  return parts;
 }
 
 async function extract(parts: unknown[]) {
@@ -191,7 +207,7 @@ async function readNextPart(documentId: string) {
         },
       ];
     } else {
-      const blocks = splitText(await fileText(bytes, doc.mime_type));
+      const blocks = await fileParts(bytes, doc.mime_type);
       total ??= blocks.length;
       parts = [{
         text: `<document part="${part + 1} of ${total}">\n${blocks[part]}\n` +

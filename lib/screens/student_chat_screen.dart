@@ -1,15 +1,26 @@
+import 'dart:typed_data';
+
 import 'package:flutter/material.dart';
 import '../theme/app_colors.dart';
-import '../widgets/oasis_header.dart';
+import '../theme/ui_constants.dart';
 
 import '../app_routes.dart';
 import '../models/chat_message.dart';
 import '../models/response_feedback.dart';
 import '../services/auth_service.dart';
 import '../services/chat_service.dart';
+import '../services/fox_setting.dart';
+import '../services/profile_service.dart';
+import '../widgets/app_menu.dart';
+import '../widgets/chat_header.dart';
 import '../widgets/chat_message_bubble.dart';
 import '../widgets/chat_message_input.dart';
+import '../widgets/chat_welcome.dart';
+import '../widgets/fox.dart';
+import '../widgets/fox_stage.dart';
+import '../widgets/keep_at_bottom.dart';
 import '../widgets/response_feedback_controls.dart';
+import 'profile_screen.dart';
 
 class StudentChatScreen extends StatefulWidget {
   const StudentChatScreen({super.key});
@@ -19,24 +30,34 @@ class StudentChatScreen extends StatefulWidget {
 }
 
 class _StudentChatScreenState extends State<StudentChatScreen> {
+  static const _suggestions = [
+    'Where is the admissions office?',
+    'Where can I find the registrar?',
+    'I had a rough day.',
+  ];
+
   final _messageController = TextEditingController();
   final _scrollController = ScrollController();
   final ChatService _chatService = StudentChatServices.current;
   final Map<String, ResponseRating> _ratings = {};
 
   List<ChatMessage> _messages = [];
+  String? _nickname;
+  Uint8List? _photo;
   String? _conversationId;
   String? _olderCursor;
   String? _loadError;
   bool _isLoading = true;
   bool _isLoadingOlder = false;
   bool _isSending = false;
+  FoxMood _foxMood = FoxMood.idle;
 
   @override
   void initState() {
     super.initState();
     _scrollController.addListener(_onScroll);
     _loadInitialMessages();
+    _loadProfile();
   }
 
   @override
@@ -175,6 +196,7 @@ class _StudentChatScreenState extends State<StudentChatScreen> {
         );
     setState(() {
       _isSending = true;
+      _foxMood = FoxMood.think;
       _messages = retryMessage == null
           ? [..._messages, pending]
           : _messages
@@ -200,6 +222,9 @@ class _StudentChatScreenState extends State<StudentChatScreen> {
           if (savedMessages.length > 1) ...savedMessages.skip(1),
         ]..sort((a, b) => a.createdAt.compareTo(b.createdAt));
         _isSending = false;
+        _foxMood = savedMessages.length > 1
+            ? FoxMood.forReply(savedMessages.last.mood)
+            : FoxMood.sorry;
       });
       WidgetsBinding.instance.addPostFrameCallback((_) => _scrollToBottom());
       if (savedMessages.length == 1) {
@@ -216,6 +241,7 @@ class _StudentChatScreenState extends State<StudentChatScreen> {
             )
             .toList();
         _isSending = false;
+        _foxMood = FoxMood.sorry;
       });
       _showMessage(
         error is ChatOperationException
@@ -267,13 +293,15 @@ class _StudentChatScreenState extends State<StudentChatScreen> {
     }
   }
 
-  Future<void> _archiveMessage(ChatMessage message) async {
+  Future<void> _deleteMessage(ChatMessage message) async {
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (context) => AlertDialog(
-        title: const Text('Archive message?'),
+        title: const Text('Delete message?'),
         content: const Text(
-          'This hides the message from the active chat view without permanently deleting it.',
+          'Your message and the reply to it will be removed from this chat, '
+          'and OASSIS will forget what it learned from them. If it is a campus question, a copy '
+          'stays in the admin logs.',
         ),
         actions: [
           TextButton(
@@ -282,7 +310,7 @@ class _StudentChatScreenState extends State<StudentChatScreen> {
           ),
           FilledButton(
             onPressed: () => Navigator.of(context).pop(true),
-            child: const Text('Archive'),
+            child: const Text('Delete'),
           ),
         ],
       ),
@@ -292,16 +320,16 @@ class _StudentChatScreenState extends State<StudentChatScreen> {
       await _chatService.archiveStudentMessage(messageId: message.id);
       if (!mounted) return;
       setState(() {
-        _messages = _messages
-            .map(
-              (item) => item.id == message.id
-                  ? item.copyWith(archivedAt: DateTime.now())
-                  : item,
-            )
-            .toList();
+        final index = _messages.indexWhere((item) => item.id == message.id);
+        if (index < 0) return;
+        final next = index + 1;
+        final hasReply =
+            next < _messages.length && _messages[next].isOassisResponse;
+        _messages = [..._messages]
+          ..removeRange(index, hasReply ? next + 1 : next);
       });
     } catch (_) {
-      _showMessage('Unable to archive that message.');
+      _showMessage('Unable to delete that message.');
     }
   }
 
@@ -313,19 +341,30 @@ class _StudentChatScreenState extends State<StudentChatScreen> {
             ? ResponseRating.up
             : ResponseRating.down,
       );
-      if (mounted) setState(() => _ratings[message.id] = feedback.rating);
+      if (!mounted) return;
+      setState(() {
+        _ratings[message.id] = feedback.rating;
+        if (value == FeedbackType.up && !_isSending) _foxMood = FoxMood.wave;
+      });
     } catch (_) {
       _showMessage('Unable to save feedback.');
     }
   }
 
-  void _scrollToBottom() {
-    if (!_scrollController.hasClients) return;
-    _scrollController.animateTo(
-      _scrollController.position.maxScrollExtent,
+  Future<void> _scrollToBottom() async {
+    if (!mounted || !_scrollController.hasClients) return;
+    final bottom = _scrollController.position.maxScrollExtent;
+    await _scrollController.animateTo(
+      bottom,
       duration: const Duration(milliseconds: 250),
       curve: Curves.easeOut,
     );
+    // The list guesses its length until the last items are built.
+    if (!mounted || !_scrollController.hasClients) return;
+    final position = _scrollController.position;
+    if (position.pixels == bottom && position.maxScrollExtent > bottom) {
+      await _scrollToBottom();
+    }
   }
 
   void _showMessage(String message) {
@@ -335,67 +374,76 @@ class _StudentChatScreenState extends State<StudentChatScreen> {
     ).showSnackBar(SnackBar(content: Text(message)));
   }
 
-  void _logOut() {
-    setState(() {
-      _messages = [];
-      _ratings.clear();
-    });
-    AuthService.instance.signOut();
-    Navigator.of(
-      context,
-    ).pushNamedAndRemoveUntil(AppRoutes.entry, (route) => false);
+  Future<void> _loadProfile() async {
+    try {
+      final details = await ProfileService.instance.getDetails();
+      final photo = details?.hasPhoto == true
+          ? await ProfileService.instance.getPhoto()
+          : null;
+      if (!mounted) return;
+      setState(() {
+        _nickname = details?.nickname;
+        _photo = photo;
+      });
+    } catch (_) {
+      // The chat works without it; the header shows the defaults.
+    }
+  }
+
+  Future<void> _openProfile() async {
+    await Navigator.of(context).pushNamed(AppRoutes.profile);
+    if (mounted) _loadProfile();
+  }
+
+  Future<void> _changePassword() async {
+    final changed = await showDialog<bool>(
+      context: context,
+      builder: (_) => const ChangePasswordDialog(),
+    );
+    if (changed == true) _showMessage('Password changed.');
   }
 
   @override
   Widget build(BuildContext context) => Scaffold(
     backgroundColor: AppColors.background,
+    drawer: AppMenu(
+      title: _nickname ?? 'Student',
+      photo: _photo,
+      items: [
+        (icon: Icons.person_outline, label: 'Profile', onTap: _openProfile),
+        (
+          icon: Icons.lock_outline,
+          label: 'Change password',
+          onTap: _changePassword,
+        ),
+      ],
+    ),
     body: SafeArea(
       child: Column(
         children: [
-          _header(),
-          Expanded(child: _messageList()),
+          ChatHeader(
+            leading: const DrawerButton(),
+            subtitle: _nickname ?? 'Student',
+          ),
+          Expanded(
+            child: Align(
+              alignment: Alignment.topCenter,
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(
+                  maxWidth: UiConstants.maxChatWidth,
+                ),
+                child: ValueListenableBuilder(
+                  valueListenable: FoxSetting.isOn,
+                  builder: (context, foxOn, _) => _messageList(foxOn),
+                ),
+              ),
+            ),
+          ),
           ChatMessageInput(
             controller: _messageController,
             onSend: _handleSend,
             isSending: _isSending,
           ),
-        ],
-      ),
-    ),
-  );
-
-  Widget _header() => OasisHeader(
-    height: 132,
-    child: Padding(
-      padding: const EdgeInsets.fromLTRB(20, 10, 12, 0),
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          const Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  'OASSIS',
-                  style: TextStyle(
-                    fontSize: 30,
-                    fontWeight: FontWeight.w900,
-                    letterSpacing: 0.5,
-                    color: AppColors.waterDeep,
-                  ),
-                ),
-                Text(
-                  'Student',
-                  style: TextStyle(
-                    fontSize: 14,
-                    fontWeight: FontWeight.w700,
-                    color: AppColors.earth,
-                  ),
-                ),
-              ],
-            ),
-          ),
-          TextButton(onPressed: _logOut, child: const Text('Log out')),
         ],
       ),
     ),
@@ -407,17 +455,20 @@ class _StudentChatScreenState extends State<StudentChatScreen> {
     if (_isSending || _messages.isEmpty) return false;
     final last = _messages.last;
     return last.isStudentMessage &&
-        !last.isArchived &&
         last.deliveryState == MessageDeliveryState.sent;
   }
 
   Future<void> _askAgain(ChatMessage message) async {
-    setState(() => _isSending = true);
+    setState(() {
+      _isSending = true;
+      _foxMood = FoxMood.think;
+    });
     WidgetsBinding.instance.addPostFrameCallback((_) => _scrollToBottom());
     final reply = await _chatService.requestReply(messageId: message.id);
     if (!mounted) return;
     setState(() {
       _isSending = false;
+      _foxMood = reply == null ? FoxMood.sorry : FoxMood.forReply(reply.mood);
       if (reply != null) _messages = [..._messages, reply];
     });
     WidgetsBinding.instance.addPostFrameCallback((_) => _scrollToBottom());
@@ -426,7 +477,51 @@ class _StudentChatScreenState extends State<StudentChatScreen> {
     }
   }
 
-  Widget _messageList() {
+  void _sendSuggestion(String question) {
+    _messageController.text = question;
+    _handleSend();
+  }
+
+  Widget _welcome() => ChatWelcome(
+    title: _nickname == null ? 'Hi there!' : 'Hi, $_nickname!',
+    message: 'Ask me about campus, or tell me how your day is going.',
+    suggestions: _suggestions,
+    note:
+        'Admins can see the questions you ask and the campus answers. Personal '
+        'messages, like how you feel, are kept out of their logs.',
+    onSelected: _isSending ? null : _sendSuggestion,
+  );
+
+  FeedbackType? _feedbackFor(ChatMessage message) =>
+      switch (_ratings[message.id]) {
+        ResponseRating.up => FeedbackType.up,
+        ResponseRating.down => FeedbackType.down,
+        null => null,
+      };
+
+  Widget _foxStage() {
+    final last = _messages.last;
+    final isReply = last.isOassisResponse;
+    return FoxStage(
+      mood: _foxMood,
+      onMoodDone: () => setState(() => _foxMood = FoxMood.idle),
+      isThinking: _isSending,
+      text: isReply
+          ? last.content
+          : last.deliveryState == MessageDeliveryState.failed
+          ? 'Your message was not sent. Tap Retry to send it again.'
+          : 'I could not reply right now. Tap "Ask OASSIS again" to retry.',
+      imageId: isReply ? last.imageId : null,
+      beside: isReply && !_isSending
+          ? ResponseFeedbackControls(
+              value: _feedbackFor(last),
+              onChanged: (value) => _saveFeedback(last, value),
+            )
+          : null,
+    );
+  }
+
+  Widget _messageList(bool foxOn) {
     if (_isLoading) return const Center(child: CircularProgressIndicator());
     if (_loadError != null) {
       return Center(
@@ -447,81 +542,70 @@ class _StudentChatScreenState extends State<StudentChatScreen> {
       );
     }
     if (_messages.isEmpty) {
-      return const Center(child: Text('Start a conversation with OASSIS.'));
+      return _welcome();
     }
-    return ListView.builder(
+    // The fox says the latest reply, so the list leaves it out.
+    final listed =
+        _messages.length -
+        (foxOn && !_isSending && _messages.last.isOassisResponse ? 1 : 0);
+    return KeepAtBottom(
       controller: _scrollController,
-      padding: const EdgeInsets.symmetric(horizontal: 16),
-      itemCount:
-          _messages.length + (_isLoadingOlder ? 1 : 0) + (_isSending ? 1 : 0),
-      itemBuilder: (context, index) {
-        if (_isLoadingOlder && index == 0) {
-          return const Padding(
-            padding: EdgeInsets.all(12),
-            child: Center(child: CircularProgressIndicator()),
+      child: ListView.builder(
+        controller: _scrollController,
+        padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
+        itemCount:
+            listed + (_isLoadingOlder ? 1 : 0) + (foxOn || _isSending ? 1 : 0),
+        itemBuilder: (context, index) {
+          if (_isLoadingOlder && index == 0) {
+            return const Padding(
+              padding: EdgeInsets.all(12),
+              child: Center(child: CircularProgressIndicator()),
+            );
+          }
+          if (index == listed + (_isLoadingOlder ? 1 : 0)) {
+            return foxOn ? _foxStage() : const TypingRow();
+          }
+          final message = _messages[index - (_isLoadingOlder ? 1 : 0)];
+          final bubble = ChatMessageBubble(
+            text: message.content,
+            imageId: message.imageId,
+            isUser: message.isStudentMessage,
+            isPending: message.deliveryState == MessageDeliveryState.pending,
+            isFailed: message.deliveryState == MessageDeliveryState.failed,
+            onRetry: message.deliveryState == MessageDeliveryState.failed
+                ? () => _handleSend(retryMessage: message)
+                : null,
+            onEdit: message.isStudentMessage
+                ? () => _editMessage(message)
+                : null,
+            onDelete: message.isStudentMessage && !_isSending
+                ? () => _deleteMessage(message)
+                : null,
+            feedback: _feedbackFor(message),
+            onFeedbackChanged: message.isOassisResponse
+                ? (value) => _saveFeedback(message, value)
+                : null,
           );
-        }
-        if (_isSending &&
-            index == _messages.length + (_isLoadingOlder ? 1 : 0)) {
-          return Semantics(
-            liveRegion: true,
-            child: const Padding(
-              padding: EdgeInsets.only(bottom: 12),
-              child: Text(
-                'OASSIS is typing...',
-                style: TextStyle(
-                  fontStyle: FontStyle.italic,
-                  color: AppColors.inkMuted,
-                ),
-              ),
-            ),
+          final askAgain =
+              _lastMessageUnanswered && identical(message, _messages.last);
+          return Padding(
+            padding: const EdgeInsets.only(bottom: 12),
+            child: askAgain
+                ? Column(
+                    crossAxisAlignment: CrossAxisAlignment.end,
+                    children: [
+                      bubble,
+                      TextButton.icon(
+                        onPressed: () => _askAgain(message),
+                        icon: const Icon(Icons.refresh, size: 18),
+                        label: const Text('Ask OASSIS again'),
+                      ),
+                    ],
+                  )
+                : bubble,
           );
-        }
-        final message = _messages[index - (_isLoadingOlder ? 1 : 0)];
-        final rating = _ratings[message.id];
-        final bubble = ChatMessageBubble(
-          text: message.content,
-          isUser: message.isStudentMessage,
-          isPending: message.deliveryState == MessageDeliveryState.pending,
-          isFailed: message.deliveryState == MessageDeliveryState.failed,
-          isArchived: message.isArchived,
-          onRetry: message.deliveryState == MessageDeliveryState.failed
-              ? () => _handleSend(retryMessage: message)
-              : null,
-          onEdit: message.isStudentMessage && !message.isArchived
-              ? () => _editMessage(message)
-              : null,
-          onArchive: message.isStudentMessage && !message.isArchived
-              ? () => _archiveMessage(message)
-              : null,
-          feedback: rating == ResponseRating.up
-              ? FeedbackType.up
-              : rating == ResponseRating.down
-              ? FeedbackType.down
-              : null,
-          onFeedbackChanged: message.isOassisResponse
-              ? (value) => _saveFeedback(message, value)
-              : null,
-        );
-        final askAgain =
-            _lastMessageUnanswered && identical(message, _messages.last);
-        return Padding(
-          padding: const EdgeInsets.only(bottom: 12),
-          child: askAgain
-              ? Column(
-                  crossAxisAlignment: CrossAxisAlignment.end,
-                  children: [
-                    bubble,
-                    TextButton.icon(
-                      onPressed: () => _askAgain(message),
-                      icon: const Icon(Icons.refresh, size: 18),
-                      label: const Text('Ask OASSIS again'),
-                    ),
-                  ],
-                )
-              : bubble,
-        );
-      },
+        },
+      ),
     );
   }
 }

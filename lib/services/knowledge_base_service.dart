@@ -1,5 +1,6 @@
 import 'dart:typed_data';
 
+import 'package:flutter_image_compress/flutter_image_compress.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
 import '../models/knowledge_entry.dart';
@@ -16,6 +17,13 @@ typedef KnowledgeDocument = ({
   int partsDone,
   int? totalParts,
 });
+
+/// [message] is shown to the Admin.
+class ImageUploadException implements Exception {
+  const ImageUploadException(this.message);
+
+  final String message;
+}
 
 /// Admin knowledge-base CRUD. The in-memory store is retained only for widget
 /// tests and runs where Supabase has not been configured.
@@ -94,7 +102,9 @@ class KnowledgeBaseService {
     return List.unmodifiable(
       _entries.where(
         (entry) =>
-            entry.status == KnowledgeEntryStatus.published && !entry.isExpired,
+            entry.status == KnowledgeEntryStatus.published &&
+            entry.enabled &&
+            !entry.isExpired,
       ),
     );
   }
@@ -106,6 +116,7 @@ class KnowledgeBaseService {
     KnowledgeCategory category = KnowledgeCategory.general,
     String? office,
     DateTime? validUntil,
+    String? imageId,
   }) async {
     final client = _client;
     if (client != null) {
@@ -115,7 +126,7 @@ class KnowledgeBaseService {
             'title': title.trim(),
             'content': content.trim(),
             'publication_status': _statusToValue(status),
-            ..._details(category, office, validUntil),
+            ..._details(category, office, validUntil, imageId),
           })
           .select()
           .single();
@@ -132,6 +143,7 @@ class KnowledgeBaseService {
       category: category,
       office: _clean(office),
       validUntil: validUntil,
+      imageId: imageId,
     );
     _entries.insert(0, entry);
     return entry;
@@ -145,6 +157,7 @@ class KnowledgeBaseService {
     KnowledgeCategory category = KnowledgeCategory.general,
     String? office,
     DateTime? validUntil,
+    String? imageId,
   }) async {
     final client = _client;
     if (client != null) {
@@ -154,7 +167,7 @@ class KnowledgeBaseService {
             'title': title.trim(),
             'content': content.trim(),
             'publication_status': _statusToValue(status),
-            ..._details(category, office, validUntil),
+            ..._details(category, office, validUntil, imageId),
           })
           .eq('entry_id', id)
           .select()
@@ -175,9 +188,44 @@ class KnowledgeBaseService {
       category: category,
       office: _clean(office),
       validUntil: validUntil,
+      imageId: imageId,
+      enabled: current.enabled,
+      sourceDocumentId: current.sourceDocumentId,
     );
     _entries[index] = updated;
     return updated;
+  }
+
+  /// Turns one entry on or off for OASSIS. Its status stays as it is.
+  Future<void> setEnabled(String id, bool enabled) async {
+    final client = _client;
+    if (client != null) {
+      await client
+          .from('knowledge_entries')
+          .update({'is_enabled': enabled})
+          .eq('entry_id', id);
+      return;
+    }
+    final index = _entries.indexWhere((entry) => entry.id == id);
+    if (index == -1) throw StateError('Knowledge entry no longer exists.');
+    _entries[index] = _entries[index].copyWith(enabled: enabled);
+  }
+
+  /// Turns every entry made from an official file on or off.
+  Future<void> setDocumentEnabled(String documentId, bool enabled) async {
+    final client = _client;
+    if (client != null) {
+      await client
+          .from('knowledge_entries')
+          .update({'is_enabled': enabled})
+          .eq('source_document_id', documentId);
+      return;
+    }
+    for (var i = 0; i < _entries.length; i++) {
+      if (_entries[i].sourceDocumentId == documentId) {
+        _entries[i] = _entries[i].copyWith(enabled: enabled);
+      }
+    }
   }
 
   Future<void> deleteEntry(String id) async {
@@ -189,6 +237,70 @@ class KnowledgeBaseService {
     final index = _entries.indexWhere((entry) => entry.id == id);
     if (index == -1) throw StateError('Knowledge entry no longer exists.');
     _entries.removeAt(index);
+  }
+
+  static const _maxImageBytes = 1024 * 1024;
+
+  /// Shrinks a photo to WebP (short side 1080 px at most), stores it, and
+  /// returns its id for an entry's imageId. Throws [ImageUploadException].
+  Future<String> uploadImage(Uint8List photo) async {
+    final Uint8List image;
+    try {
+      image = await shrinkImage(photo);
+    } catch (_) {
+      throw const ImageUploadException('This image could not be opened.');
+    }
+    if (image.length > _maxImageBytes) {
+      throw const ImageUploadException('This image is too detailed. Crop it.');
+    }
+    final client = _client;
+    if (client == null) {
+      throw const ImageUploadException('Images need the live app.');
+    }
+    try {
+      final response = await client.functions.invoke(
+        'entry-image',
+        body: image,
+      );
+      return (response.data as Map)['image_id'] as String;
+    } on FunctionException catch (error) {
+      throw ImageUploadException(switch (error.status) {
+        507 =>
+          'Image storage is full (9 GB). Remove images from old entries, '
+              'then try again.',
+        503 => 'Image storage is not set up yet.',
+        _ => 'Could not upload the image. Try again.',
+      });
+    } catch (_) {
+      throw const ImageUploadException(
+        'Could not upload the image. Try again.',
+      );
+    }
+  }
+
+  /// WebP (JPEG where the browser cannot make WebP) with the short side at most
+  /// [side] pixels.
+  static Future<Uint8List> shrinkImage(
+    Uint8List photo, {
+    int side = 1080,
+  }) async {
+    Future<Uint8List> encode(CompressFormat format, int quality) =>
+        FlutterImageCompress.compressWithList(
+          photo,
+          minWidth: side,
+          minHeight: side,
+          quality: quality,
+          format: format,
+        );
+    var format = CompressFormat.webp;
+    var image = await encode(format, 80);
+    // Safari cannot encode WebP and returns PNG instead.
+    if (image.length < 4 || String.fromCharCodes(image.take(4)) != 'RIFF') {
+      format = CompressFormat.jpeg;
+      image = await encode(format, 80);
+    }
+    if (image.length > _maxImageBytes) image = await encode(format, 50);
+    return image;
   }
 
   final List<KnowledgeDocument> _documents = [];
@@ -272,6 +384,9 @@ class KnowledgeBaseService {
     validUntil: row['valid_until'] == null
         ? null
         : DateTime.parse(row['valid_until'] as String),
+    enabled: row['is_enabled'] as bool? ?? true,
+    sourceDocumentId: row['source_document_id'] as String?,
+    imageId: row['image_id'] as String?,
   );
 
   static String? _clean(String? text) {
@@ -283,7 +398,9 @@ class KnowledgeBaseService {
     KnowledgeCategory category,
     String? office,
     DateTime? validUntil,
+    String? imageId,
   ) => {
+    'image_id': imageId,
     'category': category.value,
     'office': _clean(office),
     'valid_until': validUntil == null

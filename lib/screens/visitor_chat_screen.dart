@@ -1,18 +1,30 @@
 import 'package:flutter/material.dart';
-import '../theme/app_colors.dart';
-import '../widgets/oasis_header.dart';
 
 import '../app_routes.dart';
+import '../models/chat_message.dart';
 import '../services/chat_service.dart';
+import '../services/fox_setting.dart';
+import '../theme/app_colors.dart';
 import '../theme/ui_constants.dart';
+import '../widgets/chat_header.dart';
+import '../widgets/chat_message_input.dart';
+import '../widgets/chat_welcome.dart';
+import '../widgets/fox.dart';
+import '../widgets/fox_stage.dart';
+import '../widgets/keep_at_bottom.dart';
 import '../widgets/visitor_message_bubble.dart';
 
 class VisitorMessage {
-  VisitorMessage({required this.text, required this.isUser, DateTime? sentAt})
-    : sentAt = sentAt ?? DateTime.now();
+  VisitorMessage({
+    required this.text,
+    required this.isUser,
+    this.imageId,
+    DateTime? sentAt,
+  }) : sentAt = sentAt ?? DateTime.now();
 
   final String text;
   final bool isUser;
+  final String? imageId;
   final DateTime sentAt;
 }
 
@@ -40,14 +52,11 @@ class _VisitorChatScreenState extends State<VisitorChatScreen> {
   bool _isSending = false;
   bool _hasError = false;
   String? _failedText;
-
-  bool get _canSend => _inputController.text.trim().isNotEmpty && !_isSending;
+  FoxMood _foxMood = FoxMood.idle;
 
   @override
   void initState() {
     super.initState();
-    _inputController.addListener(() => setState(() {}));
-
     if (_startWithSampleExchange) {
       _messages.addAll([
         VisitorMessage(text: _suggestions.first, isUser: true),
@@ -64,13 +73,20 @@ class _VisitorChatScreenState extends State<VisitorChatScreen> {
   }
 
   void _scrollToBottom() {
-    WidgetsBinding.instance.addPostFrameCallback((_) {
+    WidgetsBinding.instance.addPostFrameCallback((_) async {
       if (!mounted || !_scrollController.hasClients) return;
-      _scrollController.animateTo(
-        _scrollController.position.maxScrollExtent,
+      final bottom = _scrollController.position.maxScrollExtent;
+      await _scrollController.animateTo(
+        bottom,
         duration: const Duration(milliseconds: 250),
         curve: Curves.easeOut,
       );
+      // The list guesses its length until the last items are built.
+      if (!mounted || !_scrollController.hasClients) return;
+      final position = _scrollController.position;
+      if (position.pixels == bottom && position.maxScrollExtent > bottom) {
+        _scrollToBottom();
+      }
     });
   }
 
@@ -87,6 +103,7 @@ class _VisitorChatScreenState extends State<VisitorChatScreen> {
     setState(() {
       _messages.add(VisitorMessage(text: text, isUser: true));
       _isSending = true;
+      _foxMood = FoxMood.think;
       _hasError = false;
       _failedText = null;
     });
@@ -95,7 +112,7 @@ class _VisitorChatScreenState extends State<VisitorChatScreen> {
   }
 
   Future<void> _respond(String text) async {
-    String? reply;
+    ({String text, String? imageId, ReplyMood mood})? reply;
     try {
       final earlier = _messages.take(_messages.length - 1).toList();
       reply = await VisitorReplyService.instance.reply(
@@ -115,9 +132,16 @@ class _VisitorChatScreenState extends State<VisitorChatScreen> {
     setState(() {
       _isSending = false;
       _hasError = reply == null;
+      _foxMood = reply == null ? FoxMood.sorry : FoxMood.forReply(reply.mood);
       _failedText = reply == null ? text : null;
       if (reply != null) {
-        _messages.add(VisitorMessage(text: reply, isUser: false));
+        _messages.add(
+          VisitorMessage(
+            text: reply.text,
+            isUser: false,
+            imageId: reply.imageId,
+          ),
+        );
       }
     });
     _scrollToBottom();
@@ -130,6 +154,7 @@ class _VisitorChatScreenState extends State<VisitorChatScreen> {
     setState(() {
       _hasError = false;
       _isSending = true;
+      _foxMood = FoxMood.think;
     });
     _scrollToBottom();
     _respond(text);
@@ -149,181 +174,111 @@ class _VisitorChatScreenState extends State<VisitorChatScreen> {
     return Scaffold(
       backgroundColor: AppColors.background,
       body: SafeArea(
-        child: Center(
-          child: ConstrainedBox(
-            constraints: const BoxConstraints(
-              maxWidth: UiConstants.maxChatWidth,
-            ),
-            child: Column(
-              children: [
-                _buildHeader(),
-                Expanded(
-                  child: _messages.isEmpty
-                      ? _buildEmptyState()
-                      : _buildMessageList(),
-                ),
-                _buildInputBar(),
-              ],
-            ),
-          ),
-        ),
-      ),
-    );
-  }
-
-  Widget _buildHeader() {
-    return OasisHeader(
-      height: 132,
-      child: Padding(
-        padding: const EdgeInsets.fromLTRB(20, 10, 12, 0),
-        child: Row(
-          crossAxisAlignment: CrossAxisAlignment.start,
+        child: Column(
           children: [
-            const Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    'OASSIS',
-                    style: TextStyle(
-                      fontSize: 30,
-                      fontWeight: FontWeight.w900,
-                      letterSpacing: 0.5,
-                      color: AppColors.waterDeep,
-                    ),
-                  ),
-                  Text(
-                    'Visitor',
-                    style: TextStyle(
-                      fontSize: 14,
-                      fontWeight: FontWeight.w700,
-                      color: AppColors.earth,
-                    ),
-                  ),
-                ],
-              ),
-            ),
-            Semantics(
-              button: true,
-              label: 'Back to sign in',
-              child: TextButton(
+            ChatHeader(
+              subtitle: 'Visitor',
+              trailing: TextButton(
                 onPressed: _goBack,
                 child: const Text('Back to sign in'),
               ),
             ),
-          ],
-        ),
-      ),
-    );
-  }
-
-  Widget _buildEmptyState() {
-    return Center(
-      child: SingleChildScrollView(
-        padding: const EdgeInsets.all(UiConstants.dialogSpacing),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            const Text(
-              'Ask OASSIS',
-              textAlign: TextAlign.center,
-              style: TextStyle(
-                fontSize: UiConstants.titleSize,
-                fontWeight: FontWeight.w700,
-                color: UiConstants.black,
-              ),
-            ),
-            const SizedBox(height: UiConstants.spaceSm),
-            const Text(
-              'Type a question about the campus below, or tap one of these to start.',
-              textAlign: TextAlign.center,
-              style: TextStyle(
-                fontSize: UiConstants.bodySize,
-                color: UiConstants.mutedText,
-              ),
-            ),
-            const SizedBox(height: UiConstants.spaceMd),
-            for (final question in _suggestions)
-              Padding(
-                padding: const EdgeInsets.only(bottom: UiConstants.spaceSm),
-                child: SizedBox(
-                  height: UiConstants.minTapTarget + 4,
-                  child: OutlinedButton(
-                    onPressed: () => _submit(question),
-                    style: OutlinedButton.styleFrom(
-                      foregroundColor: AppColors.waterDeep,
-                      side: const BorderSide(
-                        color: AppColors.water,
-                        width: UiConstants.borderWidth,
-                      ),
-                      shape: RoundedRectangleBorder(
-                        borderRadius: BorderRadius.circular(UiConstants.radius),
-                      ),
-                    ),
-                    child: Text(
-                      question,
-                      textAlign: TextAlign.center,
-                      style: const TextStyle(fontSize: 16),
-                    ),
+            Expanded(
+              child: Align(
+                alignment: Alignment.topCenter,
+                child: ConstrainedBox(
+                  constraints: const BoxConstraints(
+                    maxWidth: UiConstants.maxChatWidth,
                   ),
+                  child: _messages.isEmpty
+                      ? ChatWelcome(
+                          title: 'Hi, visitor!',
+                          message: 'Ask me about the campus.',
+                          suggestions: _suggestions,
+                          onSelected: _submit,
+                        )
+                      : ValueListenableBuilder(
+                          valueListenable: FoxSetting.isOn,
+                          builder: (context, foxOn, _) =>
+                              _buildMessageList(foxOn),
+                        ),
                 ),
               ),
-          ],
-        ),
-      ),
-    );
-  }
-
-  Widget _buildMessageList() {
-    final extra = (_isSending || _hasError) ? 1 : 0;
-
-    return ListView.builder(
-      controller: _scrollController,
-      padding: const EdgeInsets.symmetric(
-        horizontal: UiConstants.screenPadding,
-        vertical: UiConstants.spaceSm,
-      ),
-      itemCount: _messages.length + extra,
-      itemBuilder: (context, index) {
-        if (index < _messages.length) {
-          final message = _messages[index];
-          return VisitorMessageBubble(
-            text: message.text,
-            isUser: message.isUser,
-            sentAt: message.sentAt,
-            isSample: !message.isUser && !VisitorReplyService.instance.isLive,
-          );
-        }
-        return _isSending ? _buildTypingIndicator() : _buildErrorState();
-      },
-    );
-  }
-
-  Widget _buildTypingIndicator() {
-    return Semantics(
-      liveRegion: true,
-      label: 'OASSIS is typing',
-      excludeSemantics: true,
-      child: const Padding(
-        padding: EdgeInsets.symmetric(vertical: 12),
-        child: Row(
-          children: [
-            OasisAvatar(size: 40),
-            SizedBox(width: 12),
-            Text(
-              'OASSIS is typing...',
-              style: TextStyle(
-                fontSize: 15,
-                fontStyle: FontStyle.italic,
-                color: UiConstants.mutedText,
-              ),
+            ),
+            ChatMessageInput(
+              controller: _inputController,
+              onSend: _sendFromInput,
+              isSending: _isSending,
             ),
           ],
         ),
       ),
     );
   }
+
+  Widget _foxStage() {
+    final last = _messages.last;
+    return FoxStage(
+      mood: _foxMood,
+      onMoodDone: () => setState(() => _foxMood = FoxMood.idle),
+      isThinking: _isSending,
+      text: _hasError
+          ? 'I could not respond. Check your connection, then tap Retry to '
+                'send your question again.'
+          : last.text,
+      imageId: _hasError ? null : last.imageId,
+      action: _hasError ? _retryButton() : null,
+      beside: _isSending || _hasError
+          ? null
+          : Text(
+              VisitorMessageBubble.caption(
+                last.sentAt,
+                isSample: !VisitorReplyService.instance.isLive,
+              ),
+              style: const TextStyle(
+                fontSize: UiConstants.captionSize,
+                color: AppColors.inkMuted,
+              ),
+            ),
+    );
+  }
+
+  Widget _buildMessageList(bool foxOn) {
+    // The fox says the latest reply, so the list leaves it out.
+    final listed =
+        _messages.length -
+        (foxOn && !_isSending && !_messages.last.isUser ? 1 : 0);
+    final extra = (foxOn || _isSending || _hasError) ? 1 : 0;
+
+    return KeepAtBottom(
+      controller: _scrollController,
+      child: ListView.builder(
+        controller: _scrollController,
+        padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
+        itemCount: listed + extra,
+        itemBuilder: (context, index) {
+          if (index < listed) {
+            final message = _messages[index];
+            return VisitorMessageBubble(
+              text: message.text,
+              isUser: message.isUser,
+              sentAt: message.sentAt,
+              imageId: message.imageId,
+              isSample: !message.isUser && !VisitorReplyService.instance.isLive,
+            );
+          }
+          if (foxOn) return _foxStage();
+          return _isSending ? const TypingRow() : _buildErrorState();
+        },
+      ),
+    );
+  }
+
+  Widget _retryButton() => Semantics(
+    button: true,
+    label: 'Retry sending your question',
+    child: OutlinedButton(onPressed: _retry, child: const Text('Retry')),
+  );
 
   Widget _buildErrorState() {
     return Padding(
@@ -331,11 +286,8 @@ class _VisitorChatScreenState extends State<VisitorChatScreen> {
       child: Container(
         padding: const EdgeInsets.all(UiConstants.spaceMd),
         decoration: BoxDecoration(
-          border: Border.all(
-            color: AppColors.earth,
-            width: UiConstants.borderWidth,
-          ),
-          borderRadius: BorderRadius.circular(UiConstants.bubbleRadius),
+          color: AppColors.white,
+          borderRadius: BorderRadius.circular(20),
         ),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
@@ -354,89 +306,9 @@ class _VisitorChatScreenState extends State<VisitorChatScreen> {
               style: TextStyle(fontSize: 15, color: UiConstants.mutedText),
             ),
             const SizedBox(height: UiConstants.spaceSm),
-            Semantics(
-              button: true,
-              label: 'Retry sending your question',
-              child: OutlinedButton(
-                onPressed: _retry,
-                style: OutlinedButton.styleFrom(
-                  foregroundColor: AppColors.waterDeep,
-                  minimumSize: const Size(
-                    UiConstants.minTapTarget,
-                    UiConstants.minTapTarget,
-                  ),
-                  side: const BorderSide(
-                    color: AppColors.water,
-                    width: UiConstants.borderWidth,
-                  ),
-                  shape: RoundedRectangleBorder(
-                    borderRadius: BorderRadius.circular(UiConstants.radius),
-                  ),
-                ),
-                child: const Text('Retry', style: TextStyle(fontSize: 16)),
-              ),
-            ),
+            _retryButton(),
           ],
         ),
-      ),
-    );
-  }
-
-  Widget _buildInputBar() {
-    return Container(
-      decoration: const BoxDecoration(
-        color: AppColors.white,
-        border: Border(top: BorderSide(color: AppColors.line)),
-      ),
-      padding: const EdgeInsets.all(UiConstants.spaceMd),
-      child: Row(
-        children: [
-          Expanded(
-            child: Semantics(
-              label: 'Type a message',
-              textField: true,
-              child: TextField(
-                controller: _inputController,
-                onSubmitted: (_) => _sendFromInput(),
-                textInputAction: TextInputAction.send,
-                decoration: UiConstants.inputDecoration('Type a message'),
-              ),
-            ),
-          ),
-          const SizedBox(width: 12),
-          SizedBox(
-            height: UiConstants.inputHeight,
-            child: Semantics(
-              button: true,
-              label: 'Send message',
-              child: ElevatedButton(
-                onPressed: _canSend ? _sendFromInput : null,
-                style: ElevatedButton.styleFrom(
-                  backgroundColor: AppColors.water,
-                  foregroundColor: AppColors.white,
-                  disabledBackgroundColor: AppColors.waterTint,
-                  disabledForegroundColor: AppColors.inkMuted,
-                  minimumSize: const Size(80, UiConstants.inputHeight),
-                  elevation: 0,
-                  side: BorderSide.none,
-                  shape: RoundedRectangleBorder(
-                    borderRadius: BorderRadius.circular(UiConstants.radius),
-                  ),
-                ),
-                child: _isSending
-                    ? const SizedBox(
-                        width: 22,
-                        height: 22,
-                        child: CircularProgressIndicator(
-                          strokeWidth: 2,
-                          color: AppColors.white,
-                        ),
-                      )
-                    : const Text('Send', style: TextStyle(fontSize: 20)),
-              ),
-            ),
-          ),
-        ],
       ),
     );
   }

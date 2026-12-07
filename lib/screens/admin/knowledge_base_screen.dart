@@ -1,18 +1,16 @@
 import 'package:flutter/material.dart';
 import '../../theme/app_colors.dart';
 
-import '../../app_routes.dart';
 import '../../models/knowledge_entry.dart';
-import '../../services/auth_service.dart';
+import '../../services/admin_service.dart';
 import '../../services/knowledge_base_service.dart';
-import 'documents_screen.dart';
-import 'interaction_logs_screen.dart';
 import 'knowledge_entry_editor.dart';
-import 'students_screen.dart';
-import 'unanswered_inquiries_screen.dart';
 
 class KnowledgeBaseScreen extends StatefulWidget {
-  const KnowledgeBaseScreen({super.key});
+  const KnowledgeBaseScreen({super.key, this.refresh = 0});
+
+  /// The list reloads when this changes.
+  final int refresh;
 
   @override
   State<KnowledgeBaseScreen> createState() => _KnowledgeBaseScreenState();
@@ -33,16 +31,17 @@ class _KnowledgeBaseScreenState extends State<KnowledgeBaseScreen> {
   }
 
   @override
+  void didUpdateWidget(KnowledgeBaseScreen oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.refresh != oldWidget.refresh) {
+      _loadEntries();
+    }
+  }
+
+  @override
   void dispose() {
     _search.dispose();
     super.dispose();
-  }
-
-  Future<void> _openDocuments() async {
-    await Navigator.of(context).push(
-      MaterialPageRoute<void>(builder: (_) => const DocumentsScreen()),
-    );
-    if (mounted) setState(_loadEntries);
   }
 
   void _loadEntries() {
@@ -50,36 +49,31 @@ class _KnowledgeBaseScreenState extends State<KnowledgeBaseScreen> {
   }
 
   Future<void> _showEntryForm({KnowledgeEntry? entry}) async {
-    final result = await KnowledgeEntryEditor.open(context, entry: entry);
-
-    if (result == null || !mounted) return;
-
-    try {
-      if (entry == null) {
-        await _service.addEntry(
-          title: result.title,
-          content: result.content,
-          status: result.status,
-          category: result.category,
-          office: result.office,
-          validUntil: result.validUntil,
-        );
-      } else {
-        await _service.updateEntry(
-          entry.id,
-          title: result.title,
-          content: result.content,
-          status: result.status,
-          category: result.category,
-          office: result.office,
-          validUntil: result.validUntil,
-        );
-      }
-      if (!mounted) return;
-      setState(_loadEntries);
-    } catch (error) {
-      if (mounted) _showError('Could not save the entry', error);
-    }
+    final saved = await KnowledgeEntryEditor.open(
+      context,
+      entry: entry,
+      onSave: (draft) => entry == null
+          ? _service.addEntry(
+              title: draft.title,
+              content: draft.content,
+              status: draft.status,
+              category: draft.category,
+              office: draft.office,
+              validUntil: draft.validUntil,
+              imageId: draft.imageId,
+            )
+          : _service.updateEntry(
+              entry.id,
+              title: draft.title,
+              content: draft.content,
+              status: draft.status,
+              category: draft.category,
+              office: draft.office,
+              validUntil: draft.validUntil,
+              imageId: draft.imageId,
+            ),
+    );
+    if (saved && mounted) setState(_loadEntries);
   }
 
   Future<void> _deleteEntry(KnowledgeEntry entry) async {
@@ -111,10 +105,19 @@ class _KnowledgeBaseScreenState extends State<KnowledgeBaseScreen> {
     }
   }
 
+  Future<void> _toggleEntry(KnowledgeEntry entry) async {
+    try {
+      await _service.setEnabled(entry.id, !entry.enabled);
+      if (mounted) setState(_loadEntries);
+    } catch (error) {
+      if (mounted) _showError('Could not change the entry', error);
+    }
+  }
+
   void _showError(String action, Object error) {
-    ScaffoldMessenger.of(
-      context,
-    ).showSnackBar(SnackBar(content: Text('$action: $error')));
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(content: Text('$action. ${adminErrorHint(error)}')),
+    );
   }
 
   static String _formatDate(DateTime date) {
@@ -123,143 +126,91 @@ class _KnowledgeBaseScreenState extends State<KnowledgeBaseScreen> {
         '${local.hour.toString().padLeft(2, '0')}:${local.minute.toString().padLeft(2, '0')}';
   }
 
-  void _navigateTo(int index) {
-    final page = switch (index) {
-      1 => const UnansweredInquiriesScreen(),
-      2 => const InteractionLogsScreen(),
-      3 => const StudentsScreen(),
-      _ => null,
-    };
-    if (page != null) {
-      Navigator.of(
-        context,
-      ).pushReplacement(MaterialPageRoute<void>(builder: (_) => page));
-    }
-  }
-
-  void _logOut() {
-    AuthService.instance.signOut();
-    Navigator.of(
-      context,
-    ).pushNamedAndRemoveUntil(AppRoutes.entry, (_) => false);
-  }
-
   @override
   Widget build(BuildContext context) {
-    return Scaffold(
-      backgroundColor: AppColors.background,
-      appBar: AppBar(
-        title: const Text('Knowledge Base'),
-        titleTextStyle: const TextStyle(
-          color: _ink,
-          fontSize: 20,
-          fontWeight: FontWeight.w700,
-        ),
-        backgroundColor: AppColors.background,
-        elevation: 0,
-        actions: [
-          TextButton.icon(
-            onPressed: _logOut,
-            icon: const Icon(Icons.logout_outlined, size: 18),
-            label: const Text('Log out'),
-            style: TextButton.styleFrom(foregroundColor: _ink),
-          ),
-        ],
-      ),
-      body: FutureBuilder<List<KnowledgeEntry>>(
-        future: _entriesFuture,
-        builder: (context, snapshot) {
-          final entries = snapshot.data ?? const <KnowledgeEntry>[];
-          final query = _search.text.trim().toLowerCase();
-          final shown = entries
-              .where(
-                (e) =>
-                    (_filter == null || e.status == _filter) &&
-                    (query.isEmpty ||
-                        e.title.toLowerCase().contains(query) ||
-                        e.content.toLowerCase().contains(query) ||
-                        (e.office?.toLowerCase().contains(query) ?? false)),
-              )
-              .toList();
-          return ListView(
-            padding: const EdgeInsets.fromLTRB(20, 8, 20, 20),
-            children: [
-              const Text(
-                'OASSIS answers only from Published entries.',
-                style: TextStyle(color: AppColors.inkMuted, fontSize: 14),
-              ),
-              const SizedBox(height: 14),
-              ElevatedButton.icon(
-                onPressed: () => _showEntryForm(),
-                icon: const Icon(Icons.add),
-                label: const Text('Add entry'),
-              ),
-              const SizedBox(height: 10),
-              OutlinedButton.icon(
-                onPressed: _openDocuments,
-                icon: const Icon(Icons.upload_file),
-                label: const Text('Official files'),
-              ),
-              const SizedBox(height: 16),
-              TextField(
-                controller: _search,
-                onChanged: (_) => setState(() {}),
-                decoration: InputDecoration(
-                  hintText: 'Search entries',
-                  prefixIcon: const Icon(Icons.search),
-                  suffixIcon: query.isEmpty
-                      ? null
-                      : IconButton(
-                          tooltip: 'Clear search',
-                          icon: const Icon(Icons.clear),
-                          onPressed: () => setState(_search.clear),
-                        ),
-                ),
-              ),
-              const SizedBox(height: 10),
-              SingleChildScrollView(
-                scrollDirection: Axis.horizontal,
-                child: Row(
-                  children: [
-                    _filterChip('All', null, entries.length),
-                    for (final status in KnowledgeEntryStatus.values)
-                      _filterChip(
-                        _statusName(status),
-                        status,
-                        entries.where((e) => e.status == status).length,
+    return FutureBuilder<List<KnowledgeEntry>>(
+      future: _entriesFuture,
+      builder: (context, snapshot) {
+        final entries = snapshot.data ?? const <KnowledgeEntry>[];
+        final query = _search.text.trim().toLowerCase();
+        final shown = entries
+            .where(
+              (e) =>
+                  (_filter == null || e.status == _filter) &&
+                  (query.isEmpty ||
+                      e.title.toLowerCase().contains(query) ||
+                      e.content.toLowerCase().contains(query) ||
+                      (e.office?.toLowerCase().contains(query) ?? false)),
+            )
+            .toList();
+        return ListView(
+          padding: const EdgeInsets.fromLTRB(20, 8, 20, 20),
+          children: [
+            const Text(
+              'OASSIS answers only from Published entries that are on.',
+              style: TextStyle(color: AppColors.inkMuted, fontSize: 14),
+            ),
+            const SizedBox(height: 14),
+            ElevatedButton.icon(
+              onPressed: () => _showEntryForm(),
+              icon: const Icon(Icons.add),
+              label: const Text('Add entry'),
+            ),
+            const SizedBox(height: 16),
+            TextField(
+              controller: _search,
+              onChanged: (_) => setState(() {}),
+              decoration: InputDecoration(
+                hintText: 'Search entries',
+                prefixIcon: const Icon(Icons.search),
+                suffixIcon: query.isEmpty
+                    ? null
+                    : IconButton(
+                        tooltip: 'Clear search',
+                        icon: const Icon(Icons.clear),
+                        onPressed: () => setState(_search.clear),
                       ),
-                  ],
-                ),
               ),
-              const SizedBox(height: 12),
-              if (snapshot.connectionState == ConnectionState.waiting)
-                const Padding(
-                  padding: EdgeInsets.all(32),
-                  child: Center(child: CircularProgressIndicator()),
-                )
-              else if (snapshot.hasError)
-                _stateMessage(
-                  'Could not load knowledge entries.',
-                  action: TextButton(
-                    onPressed: () => setState(_loadEntries),
-                    child: const Text('Retry'),
-                  ),
-                )
-              else if (entries.isEmpty)
-                _stateMessage('No entries yet. Add the first one above.')
-              else if (shown.isEmpty)
-                _stateMessage('No entries match your search or filter.')
-              else
-                ...shown.map(_buildEntryCard),
-            ],
-          );
-        },
-      ),
-      bottomNavigationBar: NavigationBar(
-        selectedIndex: 0,
-        onDestinationSelected: _navigateTo,
-        destinations: adminDestinations,
-      ),
+            ),
+            const SizedBox(height: 10),
+            SingleChildScrollView(
+              scrollDirection: Axis.horizontal,
+              child: Row(
+                children: [
+                  _filterChip('All', null, entries.length),
+                  for (final status in KnowledgeEntryStatus.values)
+                    _filterChip(
+                      _statusName(status),
+                      status,
+                      entries.where((e) => e.status == status).length,
+                    ),
+                ],
+              ),
+            ),
+            const SizedBox(height: 12),
+            if (snapshot.connectionState == ConnectionState.waiting &&
+                !snapshot.hasData)
+              const Padding(
+                padding: EdgeInsets.all(32),
+                child: Center(child: CircularProgressIndicator()),
+              )
+            else if (snapshot.hasError)
+              _stateMessage(
+                'Could not load knowledge entries.',
+                action: TextButton(
+                  onPressed: () => setState(_loadEntries),
+                  child: const Text('Retry'),
+                ),
+              )
+            else if (entries.isEmpty)
+              _stateMessage('No entries yet. Add the first one above.')
+            else if (shown.isEmpty)
+              _stateMessage('No entries match your search or filter.')
+            else
+              ...shown.map(_buildEntryCard),
+          ],
+        );
+      },
     );
   }
 
@@ -273,10 +224,7 @@ class _KnowledgeBaseScreenState extends State<KnowledgeBaseScreen> {
       margin: const EdgeInsets.only(bottom: 12),
       elevation: 0,
       color: Colors.white,
-      shape: RoundedRectangleBorder(
-        side: const BorderSide(color: AppColors.line),
-        borderRadius: BorderRadius.circular(12),
-      ),
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
       clipBehavior: Clip.antiAlias,
       child: InkWell(
         onTap: () => _showEntryForm(entry: entry),
@@ -332,10 +280,20 @@ class _KnowledgeBaseScreenState extends State<KnowledgeBaseScreen> {
                   ),
                   Chip(
                     label: Text(entry.category.label),
-                    backgroundColor: AppColors.white,
-                    side: const BorderSide(color: AppColors.line),
+                    backgroundColor: AppColors.background,
                     visualDensity: VisualDensity.compact,
                   ),
+                  if (!entry.enabled)
+                    const Chip(
+                      label: Text('Off'),
+                      labelStyle: TextStyle(
+                        color: AppColors.inkMuted,
+                        fontSize: 12,
+                        fontWeight: FontWeight.w700,
+                      ),
+                      backgroundColor: AppColors.neutralTint,
+                      visualDensity: VisualDensity.compact,
+                    ),
                   if (entry.isExpired)
                     const Chip(
                       label: Text('Expired'),
@@ -363,6 +321,16 @@ class _KnowledgeBaseScreenState extends State<KnowledgeBaseScreen> {
                     onPressed: () => _showEntryForm(entry: entry),
                     icon: const Icon(Icons.edit_outlined, size: 17),
                     label: const Text('Edit'),
+                  ),
+                  TextButton.icon(
+                    onPressed: () => _toggleEntry(entry),
+                    icon: Icon(
+                      entry.enabled
+                          ? Icons.toggle_off_outlined
+                          : Icons.toggle_on_outlined,
+                      size: 17,
+                    ),
+                    label: Text(entry.enabled ? 'Turn off' : 'Turn on'),
                   ),
                   TextButton.icon(
                     onPressed: () => _deleteEntry(entry),

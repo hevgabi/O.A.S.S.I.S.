@@ -13,6 +13,47 @@
 -- Earlier prototype trigger on auth.users (safe if it does not exist)
 drop trigger if exists on_auth_user_created on auth.users;
 
+-- Migration 22 (student memory and suggested topics; columns go with their tables)
+drop function if exists public.admin_resolve_topic(uuid, uuid);
+drop function if exists public.admin_get_topic_suggestions();
+drop function if exists public.save_topic_suggestions(uuid[], jsonb);
+drop function if exists public.get_topic_candidates();
+drop function if exists public.forget_deleted_message() cascade;
+drop function if exists public.save_student_memories(uuid, jsonb);
+drop function if exists public.delete_my_memories(uuid[]);
+drop function if exists public.set_my_memory(boolean);
+drop table if exists public.student_memories cascade;
+drop table if exists public.topic_suggestions cascade;
+
+-- Migration 21 (context logs; the columns go with their tables)
+drop function if exists public.admin_get_log_items(uuid);
+drop function if exists public.admin_search_logs(text, text, boolean, timestamptz, timestamptz, integer, timestamptz, uuid);
+drop function if exists public.save_context_logs(uuid, uuid, jsonb);
+drop function if exists public.claim_quiet_conversation(interval);
+drop function if exists public.log_student_question(uuid, boolean, text);
+
+-- Migration 20 (student IDs and import; the column goes with its table)
+drop function if exists public.admin_import_students(jsonb);
+drop function if exists public.admin_check_students(jsonb);
+drop function if exists public.admin_list_students(text, integer);
+
+-- Migration 19 (student details, private images, reset codes)
+drop function if exists public.save_my_details(text, text);
+drop table if exists public.student_details cascade;
+drop function if exists public.reserve_image(uuid, uuid, integer, boolean);
+drop function if exists public.admin_issue_activation_code(text, boolean);
+
+-- Migration 18 (private messages; the functions it redefined are dropped below)
+drop function if exists public.log_student_question(uuid, boolean);
+
+-- Migration 17 (entry images; R2 objects are not deleted)
+drop function if exists public.unused_images();
+drop function if exists public.reserve_image(uuid, uuid, integer);
+drop table if exists public.knowledge_images cascade;
+
+-- Migration 16 (entry on/off; the functions it redefined are dropped below)
+alter table if exists public.knowledge_entries drop column if exists is_enabled;
+
 -- Migration 15 (stored file cleanup)
 drop policy if exists knowledge_files_admin_delete on storage.objects;
 drop policy if exists knowledge_files_admin_select on storage.objects;
@@ -1667,6 +1708,1527 @@ create policy knowledge_files_admin_delete on storage.objects
   for delete to authenticated
   using (bucket_id = 'knowledge-files' and public.is_admin());
 
+-- ===== migrations/20261207000016_entry_on_off.sql =====
+-- Migration 16: Admins can turn a knowledge entry off without unpublishing it.
+-- An entry is retrievable only when it is published, unexpired AND enabled.
+-- Turning a whole official file off sets is_enabled on every entry made from it.
+
+alter table public.knowledge_entries
+  add column is_enabled boolean not null default true;
+
+comment on column public.knowledge_entries.is_enabled is
+  'False hides the entry from OASSIS while keeping its review status.';
+
+grant update (is_enabled) on public.knowledge_entries to authenticated;
+
+-- ---------- retrieval: same functions, plus the is_enabled filter ----------
+create or replace function public.get_published_knowledge(
+  p_search text default null,
+  p_limit integer default 20
+)
+returns table (
+  entry_id uuid, title varchar, content text, category varchar,
+  office varchar, updated_at timestamptz
+)
+language sql
+stable
+security definer
+set search_path = ''
+as $$
+  select e.entry_id, e.title, e.content, e.category, e.office, e.updated_at
+  from public.knowledge_entries e
+  where e.publication_status = 'published'
+    and e.is_enabled
+    and (e.valid_until is null or e.valid_until >= current_date)
+    and (
+      nullif(btrim(p_search), '') is null
+      or position(lower(btrim(p_search)) in lower(e.title)) > 0
+      or position(lower(btrim(p_search)) in lower(e.content)) > 0
+    )
+  order by e.updated_at desc, e.entry_id
+  limit least(greatest(coalesce(p_limit, 20), 1), 100)
+$$;
+
+create or replace function public.entries_needing_embedding(p_limit integer default 50)
+returns table (entry_id uuid, title varchar, content text, office varchar)
+language sql
+stable
+security definer
+set search_path = ''
+as $$
+  select e.entry_id, e.title, e.content, e.office
+  from public.knowledge_entries e
+  left join public.knowledge_embeddings k on k.entry_id = e.entry_id
+  where e.publication_status = 'published'
+    and e.is_enabled
+    and (e.valid_until is null or e.valid_until >= current_date)
+    and (k.entry_id is null or k.embedded_at < e.updated_at)
+  order by e.updated_at
+  limit least(greatest(coalesce(p_limit, 50), 1), 100)
+$$;
+
+-- ponytail: ranks every published entry in one query. Add an HNSW index on
+-- knowledge_embeddings.embedding past a few thousand entries.
+create or replace function public.match_knowledge(
+  p_query text,
+  p_embedding extensions.vector(768) default null,
+  p_limit integer default 12
+)
+returns table (
+  entry_id uuid, title varchar, content text, category varchar, office varchar
+)
+language sql
+stable
+security definer
+set search_path = ''
+as $$
+  with live as (
+    select e.entry_id, e.title, e.content, e.category, e.office, e.updated_at,
+           to_tsvector('simple', e.title || ' ' || coalesce(e.office, '') || ' ' || e.content) as doc
+    from public.knowledge_entries e
+    where e.publication_status = 'published'
+      and e.is_enabled
+      and (e.valid_until is null or e.valid_until >= current_date)
+  ),
+  -- Any word may match (OR), so a long Taglish question still finds entries.
+  query as (
+    select to_tsquery('simple', coalesce(nullif(array_to_string(array_remove(
+             regexp_split_to_array(lower(regexp_replace(coalesce(p_query, ''),
+               '[^[:alnum:][:space:]]', ' ', 'g')), '[[:space:]]+'), ''),
+             ' | '), ''), 'zzzznomatch')) as q
+  ),
+  by_vector as (
+    select l.entry_id,
+           row_number() over (
+             order by k.embedding operator(extensions.<=>) p_embedding
+           ) as rank
+    from live l
+    join public.knowledge_embeddings k on k.entry_id = l.entry_id
+    where p_embedding is not null
+    order by k.embedding operator(extensions.<=>) p_embedding
+    limit 30
+  ),
+  by_text as (
+    select l.entry_id,
+           row_number() over (order by ts_rank(l.doc, query.q) desc) as rank
+    from live l, query
+    where l.doc @@ query.q
+    order by ts_rank(l.doc, query.q) desc
+    limit 30
+  ),
+  fused as (
+    select f.entry_id, sum(1.0 / (60 + f.rank)) as score
+    from (select * from by_vector union all select * from by_text) f
+    group by f.entry_id
+  )
+  select l.entry_id, l.title, l.content, l.category, l.office
+  from fused f
+  join live l on l.entry_id = f.entry_id
+  order by f.score desc, l.updated_at desc
+  limit least(greatest(coalesce(p_limit, 12), 1), 50)
+$$;
+
+-- Changes whenever a usable entry is added, edited, turned off, removed or expires.
+create or replace function public.knowledge_version()
+returns text
+language sql
+stable
+security definer
+set search_path = ''
+as $$
+  select md5(coalesce(string_agg(e.entry_id::text || e.updated_at::text, ','
+                                 order by e.entry_id), '')
+             || current_date::text)
+  from public.knowledge_entries e
+  where e.publication_status = 'published'
+    and e.is_enabled
+    and (e.valid_until is null or e.valid_until >= current_date)
+$$;
+
+-- ===== migrations/20261207000017_entry_images.sql =====
+-- Migration 17: one optional image per knowledge entry, stored in Cloudflare R2.
+-- The entry-image Edge Function is the only writer. Every stored object has a
+-- row here, so the sum of size_bytes is the storage in use. reserve_image
+-- refuses an upload that would pass 9 GB, under R2's 10 GB free tier.
+
+create table public.knowledge_images (
+  image_id               uuid        primary key,
+  size_bytes             integer     not null check (size_bytes between 1 and 1048576),
+  uploaded_by_profile_id uuid        not null
+                         references public.profiles (profile_id) on delete restrict,
+  created_at             timestamptz not null default now()
+);
+
+comment on table public.knowledge_images is
+  'Images in the R2 bucket, keyed by image_id. Server-side only.';
+
+revoke all on table public.knowledge_images from anon, authenticated;
+grant all on table public.knowledge_images to service_role;
+alter table public.knowledge_images enable row level security;
+
+alter table public.knowledge_entries
+  add column image_id uuid references public.knowledge_images (image_id) on delete set null;
+alter table public.messages
+  add column image_id uuid references public.knowledge_images (image_id) on delete set null;
+
+create index knowledge_entries_image_idx on public.knowledge_entries (image_id)
+  where image_id is not null;
+create index messages_image_idx on public.messages (image_id)
+  where image_id is not null;
+
+grant insert (image_id), update (image_id) on public.knowledge_entries to authenticated;
+
+-- Claims storage BEFORE the upload. The lock makes parallel uploads take turns,
+-- so together they cannot pass the limit. Returns false when storage is full.
+create function public.reserve_image(
+  p_image_id uuid,
+  p_profile_id uuid,
+  p_size_bytes integer
+)
+returns boolean
+language plpgsql
+security definer
+set search_path = ''
+as $$
+begin
+  perform pg_advisory_xact_lock(hashtext('knowledge_images'));
+  if (select coalesce(sum(i.size_bytes), 0) from public.knowledge_images i)
+     + p_size_bytes > 9000000000 then
+    return false;
+  end if;
+  insert into public.knowledge_images (image_id, size_bytes, uploaded_by_profile_id)
+  values (p_image_id, p_size_bytes, p_profile_id);
+  return true;
+end;
+$$;
+
+-- Images no entry uses any more. The hour protects an image whose entry is
+-- still being saved.
+create function public.unused_images()
+returns table (image_id uuid)
+language sql
+stable
+security definer
+set search_path = ''
+as $$
+  select i.image_id
+  from public.knowledge_images i
+  where i.created_at < now() - interval '1 hour'
+    and not exists (select 1 from public.knowledge_entries e where e.image_id = i.image_id)
+  order by i.created_at
+  limit 20
+$$;
+
+revoke all on function public.reserve_image(uuid, uuid, integer) from public, anon, authenticated;
+revoke all on function public.unused_images() from public, anon, authenticated;
+grant execute on function public.reserve_image(uuid, uuid, integer) to service_role;
+grant execute on function public.unused_images() to service_role;
+
+-- ===== migrations/20261207000018_private_messages.sql =====
+-- Migration 18: private messages
+-- A Student can now talk to OASSIS about how they feel. Such a message must not
+-- reach the Admin, so a message is no longer logged when it is sent. chat-reply
+-- logs it with log_student_question only after it knows the message is an
+-- ordinary question. If the reply fails, nothing is logged.
+
+-- Same as migration 10, without the interaction_logs insert.
+create or replace function public.send_student_message(p_content text)
+returns public.messages
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+  v_pid  uuid := public.current_student_profile_id();
+  v_text text := btrim(coalesce(p_content, ''));
+  v_conv public.conversations;
+  v_msg  public.messages;
+begin
+  if v_pid is null then
+    raise exception 'forbidden' using errcode = '42501';
+  end if;
+  if v_text = '' or length(v_text) > 4000 then
+    raise exception 'invalid_input: content must be 1 to 4000 characters'
+      using errcode = '22023';
+  end if;
+
+  v_conv := public.get_or_create_my_conversation();
+  perform public.close_idle_chat_sessions(interval '1 hour', v_conv.conversation_id);
+
+  insert into public.messages (conversation_id, sender_type, content)
+  values (v_conv.conversation_id, 'student', v_text)
+  returning * into v_msg;
+
+  update public.conversations
+  set last_activity_at = v_msg.sent_at
+  where conversation_id = v_conv.conversation_id;
+
+  insert into public.chat_sessions (conversation_id, started_at, last_activity_at)
+  values (v_conv.conversation_id, v_msg.sent_at, v_msg.sent_at)
+  on conflict (conversation_id) where ended_at is null
+  do update set last_activity_at = excluded.last_activity_at;
+
+  return v_msg;
+end;
+$$;
+
+-- Logs an ordinary Student question, and the unanswered inquiry if OASSIS could
+-- not answer it. Safe to call twice.
+create function public.log_student_question(p_message_id uuid, p_answered boolean)
+returns void
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+  v_text text;
+begin
+  select m.content into v_text
+  from public.messages m
+  where m.message_id = p_message_id and m.sender_type = 'student';
+  if not found then
+    raise exception 'not_found' using errcode = 'P0002';
+  end if;
+
+  insert into public.interaction_logs (message_id, question_text)
+  select p_message_id, v_text
+  where not exists (
+    select 1 from public.interaction_logs l where l.message_id = p_message_id
+  );
+
+  if not p_answered then
+    perform public.record_unanswered_for_message(p_message_id);
+  end if;
+end;
+$$;
+
+revoke all on function public.log_student_question(uuid, boolean)
+  from public, anon, authenticated;
+grant execute on function public.log_student_question(uuid, boolean) to service_role;
+
+-- Admins read the session keywords, so they come only from logged messages.
+create or replace function public.extract_session_keywords(p_conversation_id uuid, p_since timestamptz)
+returns jsonb
+language sql
+stable
+set search_path = ''
+as $$
+  select coalesce(jsonb_agg(k.word order by k.cnt desc, k.word), '[]'::jsonb)
+  from (
+    select t.word, count(*) as cnt
+    from (
+      select regexp_split_to_table(lower(m.content), '[^a-z0-9]+') as word
+      from public.messages m
+      where m.conversation_id = p_conversation_id
+        and m.sender_type = 'student'
+        and m.sent_at >= p_since
+        and exists (
+          select 1 from public.interaction_logs l where l.message_id = m.message_id
+        )
+    ) t
+    where length(t.word) >= 4
+      and t.word <> all (array[
+        'what','when','where','which','with','that','this','have','from','your',
+        'about','does','will','there','their','they','them','than','then','into',
+        'would','could','should','please','know','need','want','tell','here',
+        'much','many','some','been','were','also','just','only','more','like'])
+    group by t.word
+    order by count(*) desc, t.word
+    limit 10
+  ) k
+$$;
+
+-- ===== migrations/20261207000019_student_details.sql =====
+-- Migration 19: what a Student tells OASSIS about themself, and password resets
+-- The details are in their own table because Admins can read profiles. Only the
+-- Student and the server read them.
+
+create table public.student_details (
+  profile_id uuid         primary key
+             references public.profiles (profile_id) on delete cascade,
+  nickname   varchar(40)  check (length(btrim(nickname)) > 0),
+  about_me   varchar(300) check (length(btrim(about_me)) > 0),
+  photo_id   uuid         references public.knowledge_images (image_id) on delete set null,
+  updated_at timestamptz  not null default now()
+);
+
+comment on table public.student_details is
+  'Optional nickname, about-me text and photo of a Student. Read only by that Student and the server.';
+
+create index student_details_photo_idx on public.student_details (photo_id)
+  where photo_id is not null;
+
+revoke all on table public.student_details from anon, authenticated;
+grant select on table public.student_details to authenticated;
+grant all on table public.student_details to service_role;
+alter table public.student_details enable row level security;
+
+create policy student_details_select_own on public.student_details
+  for select to authenticated
+  using (profile_id = public.current_student_profile_id());
+
+-- Blank text clears a field. The photo is changed only by entry-image.
+create function public.save_my_details(p_nickname text, p_about_me text)
+returns public.student_details
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+  v_pid      uuid := public.current_student_profile_id();
+  v_nickname text := nullif(btrim(regexp_replace(p_nickname, '\s+', ' ', 'g')), '');
+  v_about    text := nullif(btrim(p_about_me), '');
+  v_details  public.student_details;
+begin
+  if v_pid is null then
+    raise exception 'forbidden' using errcode = '42501';
+  end if;
+  if length(v_nickname) > 40 or length(v_about) > 300 then
+    raise exception 'invalid_input: nickname is up to 40 characters, about me up to 300'
+      using errcode = '22023';
+  end if;
+
+  insert into public.student_details as d (profile_id, nickname, about_me)
+  values (v_pid, v_nickname, v_about)
+  on conflict (profile_id) do update
+    set nickname = excluded.nickname, about_me = excluded.about_me, updated_at = now()
+  returning d.* into v_details;
+  return v_details;
+end;
+$$;
+
+revoke all on function public.save_my_details(text, text) from public, anon, authenticated;
+grant execute on function public.save_my_details(text, text) to authenticated, service_role;
+
+-- ---------- Private images ----------
+-- entry-image never shows a private image by its id. It counts toward the 9 GB.
+alter table public.knowledge_images
+  add column is_private boolean not null default false;
+
+drop function public.reserve_image(uuid, uuid, integer);
+create function public.reserve_image(
+  p_image_id uuid,
+  p_profile_id uuid,
+  p_size_bytes integer,
+  p_private boolean default false
+)
+returns boolean
+language plpgsql
+security definer
+set search_path = ''
+as $$
+begin
+  perform pg_advisory_xact_lock(hashtext('knowledge_images'));
+  if (select coalesce(sum(i.size_bytes), 0) from public.knowledge_images i)
+     + p_size_bytes > 9000000000 then
+    return false;
+  end if;
+  insert into public.knowledge_images
+    (image_id, size_bytes, uploaded_by_profile_id, is_private)
+  values (p_image_id, p_size_bytes, p_profile_id, p_private);
+  return true;
+end;
+$$;
+
+create or replace function public.unused_images()
+returns table (image_id uuid)
+language sql
+stable
+security definer
+set search_path = ''
+as $$
+  select i.image_id
+  from public.knowledge_images i
+  where i.created_at < now() - interval '1 hour'
+    and not exists (select 1 from public.knowledge_entries e where e.image_id = i.image_id)
+    and not exists (select 1 from public.student_details d where d.photo_id = i.image_id)
+  order by i.created_at
+  limit 20
+$$;
+
+revoke all on function public.reserve_image(uuid, uuid, integer, boolean)
+  from public, anon, authenticated;
+grant execute on function public.reserve_image(uuid, uuid, integer, boolean) to service_role;
+
+-- ---------- Password reset with a new code ----------
+-- p_reset = true issues a code for an ACTIVE Student who forgot the password. The
+-- old password keeps working until the Student uses the code (valid one day).
+drop function public.admin_issue_activation_code(text);
+create function public.admin_issue_activation_code(
+  p_email text,
+  p_reset boolean default false
+)
+returns table (email text, code text, expires_at timestamptz)
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+  v_email    text := lower(btrim(coalesce(p_email, '')));
+  v_alphabet text := 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';  -- 32, no 0/O/1/I
+  v_bytes    bytea := extensions.gen_random_bytes(8);
+  v_code     text := '';
+  v_profile  public.profiles;
+  v_expires  timestamptz := now()
+    + case when p_reset then interval '1 day' else interval '7 days' end;
+begin
+  if not public.is_admin() then
+    raise exception 'forbidden' using errcode = '42501';
+  end if;
+  if v_email !~ '^[^@[:space:]]+@[^@[:space:]]+\.[^@[:space:]]+$' then
+    raise exception 'invalid_input: enter a valid email' using errcode = '22023';
+  end if;
+
+  select * into v_profile from public.profiles p where p.email = v_email;
+  if p_reset then
+    if not found or v_profile.role <> 'student'
+       or v_profile.account_status <> 'active' then
+      raise exception 'invalid_input: only an active Student can get a reset code'
+        using errcode = '22023';
+    end if;
+  elsif not found then
+    insert into public.profiles (email, role, account_status)
+    values (v_email, 'student', 'provisioned')
+    returning * into v_profile;
+  elsif v_profile.role <> 'student' or v_profile.account_status <> 'provisioned' then
+    raise exception 'invalid_input: this account is already active or is not a Student'
+      using errcode = '22023';
+  end if;
+
+  for i in 0..7 loop
+    v_code := v_code || substr(v_alphabet, get_byte(v_bytes, i) % 32 + 1, 1);
+  end loop;
+
+  insert into public.activation_codes as a
+    (profile_id, code_hash, expires_at, issued_by_profile_id)
+  values (v_profile.profile_id,
+          extensions.crypt(v_code, extensions.gen_salt('bf', 8)),
+          v_expires, public.current_profile_id())
+  on conflict on constraint activation_codes_pkey do update
+    set code_hash = excluded.code_hash,
+        expires_at = excluded.expires_at,
+        issued_by_profile_id = excluded.issued_by_profile_id,
+        issued_at = now();
+
+  return query
+  select v_email, substr(v_code, 1, 4) || '-' || substr(v_code, 5, 4), v_expires;
+end;
+$$;
+
+revoke all on function public.admin_issue_activation_code(text, boolean)
+  from public, anon, authenticated;
+grant execute on function public.admin_issue_activation_code(text, boolean)
+  to authenticated, service_role;
+
+create or replace function public.activation_code_matches(p_email text, p_code text)
+returns boolean
+language sql
+stable
+security definer
+set search_path = ''
+as $$
+  select exists (
+    select 1
+    from public.profiles p
+    join public.activation_codes a on a.profile_id = p.profile_id
+    where p.email = lower(btrim(coalesce(p_email, '')))
+      and p.role = 'student'
+      and p.account_status in ('provisioned', 'active')
+      and a.expires_at > now()
+      and a.code_hash = extensions.crypt(
+        upper(replace(btrim(coalesce(p_code, '')), '-', '')), a.code_hash)
+  )
+$$;
+
+create or replace function public.complete_activation(p_email text)
+returns public.profiles
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+  v_profile public.profiles;
+begin
+  update public.profiles p
+  set account_status = 'active', activated_at = coalesce(p.activated_at, now())
+  where p.email = lower(btrim(coalesce(p_email, '')))
+    and p.role = 'student'
+    and p.account_status in ('provisioned', 'active')
+    and exists (
+      select 1 from public.activation_codes a
+      where a.profile_id = p.profile_id and a.expires_at > now()
+    )
+  returning * into v_profile;
+
+  if not found then
+    raise exception 'not_found: no pending activation for this email'
+      using errcode = 'P0002';
+  end if;
+
+  delete from public.activation_codes a where a.profile_id = v_profile.profile_id;
+  return v_profile;
+end;
+$$;
+
+-- ===== migrations/20261207000020_student_import.sql =====
+-- Migration 20: student IDs and importing a student list
+-- The app reads the file and sends only student IDs and emails.
+
+alter table public.profiles
+  add column student_id varchar(20) unique
+    check (student_id ~ '^[A-Z0-9][A-Z0-9-]{2,19}$'),
+  add constraint profiles_student_id_only_for_students
+    check (student_id is null or role = 'student');
+
+-- Says what importing each row would do, and changes nothing.
+--   p_rows: [{"student_id": "...", "email": "..."}]
+--   status: new | no_code  gets a code
+--           has_code       has a code that still works; importing replaces it
+--           update         only the student ID is saved
+--           active | duplicate  nothing to do
+--           error          see note
+-- Returns jsonb because the API cuts row results at 1000.
+create function public.admin_check_students(p_rows jsonb)
+returns jsonb
+language plpgsql
+stable
+security definer
+set search_path = ''
+as $$
+begin
+  if not public.is_admin() then
+    raise exception 'forbidden' using errcode = '42501';
+  end if;
+  if jsonb_typeof(p_rows) is distinct from 'array'
+     or jsonb_array_length(p_rows) not between 1 and 10000 then
+    raise exception 'invalid_input: send 1 to 10000 students' using errcode = '22023';
+  end if;
+
+  return (
+    with input as (
+      select t.n,
+             lower(btrim(coalesce(t.e ->> 'email', ''))) as email,
+             upper(regexp_replace(coalesce(t.e ->> 'student_id', ''), '\s', '', 'g')) as sid
+      from jsonb_array_elements(p_rows) with ordinality t (e, n)
+    ),
+    compared as (
+      select i.*,
+             row_number() over (partition by i.email, i.sid order by i.n) as copy,
+             min(nullif(i.sid, '')) over (partition by i.email)
+               <> max(nullif(i.sid, '')) over (partition by i.email) as email_conflict,
+             min(nullif(i.email, '')) over (partition by i.sid)
+               <> max(nullif(i.email, '')) over (partition by i.sid) as id_conflict
+      from input i
+    ),
+    checked as (
+      select c.n, c.email, c.sid, p.student_id as old_id,
+             case
+               when c.email = '' then 'Email is missing'
+               when c.email !~ '^[a-z0-9][a-z0-9._%+-]*@[a-z0-9-]+(\.[a-z0-9-]+)+$'
+                 then 'Email is not valid'
+               when c.sid = '' then 'Student ID is missing'
+               when c.sid !~ '^[A-Z0-9][A-Z0-9-]{2,19}$' then 'Student ID is not valid'
+               when c.email_conflict then 'This email is listed with different student IDs'
+               when c.id_conflict then 'This student ID is listed with different emails'
+               when p.role = 'admin' then 'This email belongs to an admin'
+               when p.account_status = 'disabled' then 'This account is disabled'
+               when o.email is not null then 'This student ID is already used by ' || o.email
+             end as problem,
+             case
+               when c.copy > 1 then 'duplicate'
+               when p.profile_id is null then 'new'
+               when p.account_status = 'active' and p.student_id = c.sid then 'active'
+               when p.account_status = 'active' then 'update'
+               when a.profile_id is null then 'no_code'
+               when p.student_id = c.sid then 'has_code'
+               else 'update'
+             end as status
+      from compared c
+      left join public.profiles p on p.email = c.email
+      left join public.profiles o on o.student_id = c.sid and o.email <> c.email
+      left join public.activation_codes a
+        on a.profile_id = p.profile_id and a.expires_at > now()
+    )
+    select jsonb_agg(jsonb_build_object(
+             'email', k.email,
+             'student_id', k.sid,
+             'status', case when k.problem is null then k.status else 'error' end,
+             'note', coalesce(k.problem,
+                              case when k.old_id <> k.sid
+                                then 'Student ID changes from ' || k.old_id end)
+           ) order by k.n)
+    from checked k
+  );
+end;
+$$;
+
+-- Adds the accounts, saves the student IDs and issues the codes. Returns the rows
+-- of admin_check_students plus code and expires_at. Codes are in plain text only
+-- in this reply. 50 rows per call keeps the hashing within the API time limit.
+create function public.admin_import_students(p_rows jsonb)
+returns jsonb
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+  v_row    jsonb;
+  v_status text;
+  v_issued record;
+  v_result jsonb := '[]';
+begin
+  if jsonb_typeof(p_rows) = 'array' and jsonb_array_length(p_rows) > 50 then
+    raise exception 'invalid_input: send up to 50 students at a time' using errcode = '22023';
+  end if;
+
+  for v_row in select * from jsonb_array_elements(public.admin_check_students(p_rows)) loop
+    v_status := v_row ->> 'status';
+    if v_status = 'new' then
+      insert into public.profiles (email, role, account_status, student_id)
+      values (v_row ->> 'email', 'student', 'provisioned', v_row ->> 'student_id');
+    elsif v_status in ('no_code', 'update') then
+      update public.profiles p set student_id = v_row ->> 'student_id'
+      where p.email = v_row ->> 'email';
+    end if;
+
+    if v_status in ('new', 'no_code', 'has_code') then
+      select * into v_issued from public.admin_issue_activation_code(v_row ->> 'email');
+      v_row := v_row || jsonb_build_object(
+        'code', v_issued.code, 'expires_at', v_issued.expires_at);
+    end if;
+    v_result := v_result || jsonb_build_array(v_row);
+  end loop;
+  return v_result;
+end;
+$$;
+
+-- The list is now searched, because it can hold the whole school.
+drop function public.admin_list_students();
+create function public.admin_list_students(
+  p_search text default null,
+  p_limit integer default 100
+)
+returns table (
+  profile_id uuid, email text, account_status varchar, activated_at timestamptz,
+  created_at timestamptz, code_expires_at timestamptz, student_id varchar
+)
+language plpgsql
+stable
+security definer
+set search_path = ''
+as $$
+declare
+  v_search text := lower(btrim(coalesce(p_search, '')));
+begin
+  if not public.is_admin() then
+    raise exception 'forbidden' using errcode = '42501';
+  end if;
+
+  return query
+  select p.profile_id, p.email, p.account_status, p.activated_at, p.created_at,
+         a.expires_at, p.student_id
+  from public.profiles p
+  left join public.activation_codes a on a.profile_id = p.profile_id
+  where p.role = 'student'
+    and (strpos(p.email, v_search) > 0 or strpos(lower(p.student_id), v_search) > 0)
+  order by p.account_status = 'provisioned' desc, p.email
+  limit least(greatest(coalesce(p_limit, 100), 1), 200);
+end;
+$$;
+
+revoke all on function
+  public.admin_check_students(jsonb),
+  public.admin_import_students(jsonb),
+  public.admin_list_students(text, integer)
+from public, anon, authenticated;
+
+grant execute on function
+  public.admin_check_students(jsonb),
+  public.admin_import_students(jsonb),
+  public.admin_list_students(text, integer)
+to authenticated, service_role;
+
+-- ===== migrations/20261208000021_context_logs.sql =====
+-- Migration 21: delete a message with its reply, and context logs
+-- A context log is one topic a Student talked about: a title, a summary,
+-- keywords, and the questions and answers inside. The build-logs Edge Function
+-- writes it once the conversation has been quiet for 10 minutes. It replaces the
+-- one-hour keyword procedure and keeps using chat_sessions.
+-- Only logged questions are used, so personal messages never reach it.
+
+-- ---------- Delete: the OASSIS reply is hidden with the message ----------
+alter table public.messages drop constraint messages_only_student_edited;
+alter table public.messages add constraint messages_only_student_edited
+  check (sender_type = 'student' or edited_at is null);
+
+create or replace function public.archive_my_message(p_message_id uuid)
+returns public.messages
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+  v_pid uuid := public.current_student_profile_id();
+  v_msg public.messages;
+begin
+  if v_pid is null then
+    raise exception 'forbidden' using errcode = '42501';
+  end if;
+
+  update public.messages m
+  set archived_at = now()
+  from public.conversations c
+  where m.message_id = p_message_id
+    and c.conversation_id = m.conversation_id
+    and c.student_profile_id = v_pid
+    and m.sender_type = 'student'
+    and m.archived_at is null
+  returning m.* into v_msg;
+
+  if not found then
+    raise exception 'not_found' using errcode = 'P0002';
+  end if;
+
+  -- The reply is the next message, the same rule chat-reply uses.
+  update public.messages r
+  set archived_at = now()
+  where r.sender_type = 'oassis'
+    and r.archived_at is null
+    and r.message_id = (
+      select n.message_id
+      from public.messages n
+      where n.conversation_id = v_msg.conversation_id
+        and (n.sent_at, n.message_id) > (v_msg.sent_at, v_msg.message_id)
+      order by n.sent_at, n.message_id
+      limit 1
+    );
+  return v_msg;
+end;
+$$;
+
+-- ---------- columns ----------
+alter table public.chat_sessions
+  add column title   varchar(120),
+  add column summary varchar(500);
+
+alter table public.interaction_logs
+  add column session_id  uuid references public.chat_sessions (session_id) on delete set null,
+  add column answer_text text,
+  add column answered    boolean;
+
+create index interaction_logs_session_idx on public.interaction_logs (session_id);
+
+-- When build-logs last took this conversation, so two runs do not share it.
+alter table public.conversations add column logs_claimed_at timestamptz;
+
+-- Both Visitor rows were written in one transaction, so recorded_at is the same.
+update public.interaction_logs l
+set answered = not exists (
+  select 1 from public.unanswered_inquiries u
+  where (l.message_id is not null and u.message_id = l.message_id)
+     or (l.message_id is null and u.message_id is null
+         and u.recorded_at = l.recorded_at and u.inquiry_text = l.question_text)
+);
+
+-- ---------- the one-hour procedure is replaced ----------
+update public.chat_sessions set ended_at = last_activity_at where ended_at is null;
+
+create or replace function public.send_student_message(p_content text)
+returns public.messages
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+  v_pid  uuid := public.current_student_profile_id();
+  v_text text := btrim(coalesce(p_content, ''));
+  v_conv public.conversations;
+  v_msg  public.messages;
+begin
+  if v_pid is null then
+    raise exception 'forbidden' using errcode = '42501';
+  end if;
+  if v_text = '' or length(v_text) > 4000 then
+    raise exception 'invalid_input: content must be 1 to 4000 characters'
+      using errcode = '22023';
+  end if;
+
+  v_conv := public.get_or_create_my_conversation();
+
+  insert into public.messages (conversation_id, sender_type, content)
+  values (v_conv.conversation_id, 'student', v_text)
+  returning * into v_msg;
+
+  update public.conversations
+  set last_activity_at = v_msg.sent_at
+  where conversation_id = v_conv.conversation_id;
+
+  return v_msg;
+end;
+$$;
+
+drop function public.close_idle_chat_sessions(interval, uuid);
+drop function public.extract_session_keywords(uuid, timestamptz);
+
+-- ---------- server-side: log a question ----------
+-- p_answer is the copy Admins see. Leave it null when the answer may contain
+-- something personal. Safe to call twice.
+drop function public.log_student_question(uuid, boolean);
+create function public.log_student_question(
+  p_message_id uuid,
+  p_answered boolean,
+  p_answer text default null
+)
+returns void
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+  v_text text;
+begin
+  select m.content into v_text
+  from public.messages m
+  where m.message_id = p_message_id and m.sender_type = 'student';
+  if not found then
+    raise exception 'not_found' using errcode = 'P0002';
+  end if;
+
+  insert into public.interaction_logs (message_id, question_text, answer_text, answered)
+  select p_message_id, v_text, nullif(btrim(p_answer), ''), p_answered
+  where not exists (
+    select 1 from public.interaction_logs l where l.message_id = p_message_id
+  );
+
+  if not p_answered then
+    perform public.record_unanswered_for_message(p_message_id);
+  end if;
+end;
+$$;
+
+create or replace function public.log_visitor_question(
+  p_question text,
+  p_answered boolean default true
+)
+returns void
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+  v_text text := btrim(coalesce(p_question, ''));
+begin
+  if v_text = '' or length(v_text) > 2000 then
+    raise exception 'invalid_input: question must be 1 to 2000 characters'
+      using errcode = '22023';
+  end if;
+
+  insert into public.interaction_logs (message_id, question_text, answered)
+  values (null, v_text, coalesce(p_answered, true));
+
+  if not coalesce(p_answered, true) then
+    insert into public.unanswered_inquiries (message_id, inquiry_text)
+    values (null, v_text);
+  end if;
+end;
+$$;
+
+-- ---------- server-side: build context logs ----------
+-- Takes one quiet conversation that has questions without a context log.
+-- Returns null when there is none. A failed run is retried after 10 minutes.
+create function public.claim_quiet_conversation(
+  p_idle interval default interval '10 minutes'
+)
+returns jsonb
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+  v_conv  uuid;
+  v_first timestamptz;
+begin
+  update public.conversations c
+  set logs_claimed_at = now()
+  where c.conversation_id = (
+    select q.conversation_id
+    from public.conversations q
+    where q.last_activity_at <= now() - p_idle
+      and (q.logs_claimed_at is null
+           or q.logs_claimed_at <= now() - interval '10 minutes')
+      and exists (
+        select 1
+        from public.interaction_logs l
+        join public.messages m on m.message_id = l.message_id
+        where m.conversation_id = q.conversation_id and l.session_id is null
+      )
+    order by q.logs_claimed_at nulls first, q.last_activity_at
+    limit 1
+    for update skip locked
+  )
+  returning c.conversation_id into v_conv;
+  if v_conv is null then
+    return null;
+  end if;
+
+  select min(l.recorded_at) into v_first
+  from public.interaction_logs l
+  join public.messages m on m.message_id = l.message_id
+  where m.conversation_id = v_conv and l.session_id is null;
+
+  return jsonb_build_object(
+    'conversation_id', v_conv,
+    -- The newest context log of the past day, in case the Student went on.
+    'previous', (
+      select jsonb_build_object(
+        'session_id', s.session_id, 'title', s.title,
+        'summary', s.summary, 'keywords', s.extracted_keywords)
+      from public.chat_sessions s
+      where s.conversation_id = v_conv
+        and s.title is not null
+        and s.last_activity_at > v_first - interval '1 day'
+      order by s.last_activity_at desc
+      limit 1
+    ),
+    'logs', (
+      select jsonb_agg(jsonb_build_object(
+        'log_id', t.log_id, 'question', t.question_text,
+        'answer', t.answer_text) order by t.recorded_at, t.log_id)
+      from (
+        select l.log_id, l.question_text, l.answer_text, l.recorded_at
+        from public.interaction_logs l
+        join public.messages m on m.message_id = l.message_id
+        where m.conversation_id = v_conv
+          and l.session_id is null
+          and l.recorded_at < v_first + interval '1 day'
+        order by l.recorded_at, l.log_id
+        limit 40
+      ) t
+    )
+  );
+end;
+$$;
+
+-- p_contexts: [{title, summary, keywords, log_ids, continues}]. "continues"
+-- updates p_previous_id instead of adding a context log.
+create function public.save_context_logs(
+  p_conversation_id uuid,
+  p_previous_id uuid,
+  p_contexts jsonb
+)
+returns integer
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+  v_item    jsonb;
+  v_ids     uuid[];
+  v_start   timestamptz;
+  v_end     timestamptz;
+  v_session uuid;
+  v_saved   integer := 0;
+begin
+  for v_item in select * from jsonb_array_elements(p_contexts) loop
+    select array_agg(l.log_id), min(l.recorded_at), max(l.recorded_at)
+    into v_ids, v_start, v_end
+    from public.interaction_logs l
+    join public.messages m on m.message_id = l.message_id
+    where m.conversation_id = p_conversation_id
+      and l.session_id is null
+      and (v_item -> 'log_ids') ? l.log_id::text;
+    continue when v_ids is null;
+
+    v_session := null;
+    if coalesce((v_item ->> 'continues')::boolean, false) then
+      update public.chat_sessions s
+      set title = v_item ->> 'title',
+          summary = v_item ->> 'summary',
+          extracted_keywords = v_item -> 'keywords',
+          started_at = least(s.started_at, v_start),
+          last_activity_at = greatest(s.last_activity_at, v_end),
+          ended_at = greatest(s.last_activity_at, v_end)
+      where s.session_id = p_previous_id
+        and s.conversation_id = p_conversation_id
+      returning s.session_id into v_session;
+    end if;
+    if v_session is null then
+      insert into public.chat_sessions
+        (conversation_id, started_at, last_activity_at, ended_at,
+         title, summary, extracted_keywords)
+      values
+        (p_conversation_id, v_start, v_end, v_end,
+         v_item ->> 'title', v_item ->> 'summary', v_item -> 'keywords')
+      returning session_id into v_session;
+    end if;
+
+    update public.interaction_logs
+    set session_id = v_session
+    where log_id = any (v_ids);
+    v_saved := v_saved + 1;
+  end loop;
+
+  update public.conversations
+  set logs_claimed_at = null
+  where conversation_id = p_conversation_id;
+  return v_saved;
+end;
+$$;
+
+-- ---------- Admin: search the logs ----------
+-- One row per context log. Visitor questions, and Student questions that have
+-- no context log yet, are rows of their own. Newest first; for the next page
+-- pass ended_at and id of the last row.
+-- ponytail: groups every log on each call. Fine for one campus; filter by date
+-- first if it gets slow.
+create function public.admin_search_logs(
+  p_search text default null,
+  p_source text default null,
+  p_unanswered boolean default false,
+  p_from timestamptz default null,
+  p_to timestamptz default null,
+  p_limit integer default 30,
+  p_before timestamptz default null,
+  p_before_id uuid default null
+)
+returns table (
+  id uuid, title text, summary text, keywords jsonb,
+  started_at timestamptz, ended_at timestamptz, source text,
+  student_id text, student_email text,
+  question_count bigint, unanswered_count bigint
+)
+language plpgsql
+stable
+security definer
+set search_path = ''
+as $$
+declare
+  v_term text := lower(btrim(coalesce(p_search, '')));
+begin
+  if not public.is_admin() then
+    raise exception 'forbidden' using errcode = '42501';
+  end if;
+
+  return query
+  with g as (
+    select coalesce(l.session_id, l.log_id) as gid,
+           l.session_id as sid,
+           (array_agg(l.question_text order by l.recorded_at, l.log_id))[1] as first_question,
+           min(l.recorded_at) as first_at,
+           max(l.recorded_at) as last_at,
+           case when bool_and(l.message_id is null) then 'visitor' else 'student' end as src,
+           max(p.student_id)::text as school_id,
+           max(p.email)::text as mail,
+           count(*) as questions,
+           count(*) filter (where l.answered is false) as unanswered,
+           bool_or(position(v_term in lower(l.question_text)) > 0) as text_hit
+    from public.interaction_logs l
+    left join public.messages m on m.message_id = l.message_id
+    left join public.conversations c on c.conversation_id = m.conversation_id
+    left join public.profiles p on p.profile_id = c.student_profile_id
+    group by coalesce(l.session_id, l.log_id), l.session_id
+  )
+  select g.gid, coalesce(s.title, g.first_question)::text, s.summary::text,
+         coalesce(s.extracted_keywords, '[]'::jsonb),
+         g.first_at, g.last_at, g.src, g.school_id, g.mail,
+         g.questions, g.unanswered
+  from g
+  left join public.chat_sessions s on s.session_id = g.sid
+  where (v_term = ''
+         or g.text_hit
+         or position(v_term in lower(coalesce(s.title, ''))) > 0
+         or position(v_term in lower(coalesce(s.summary, ''))) > 0
+         or position(v_term in lower(coalesce(s.extracted_keywords::text, ''))) > 0
+         or position(v_term in lower(coalesce(g.school_id, ''))) > 0
+         or position(v_term in lower(coalesce(g.mail, ''))) > 0)
+    and (p_source is null or g.src = p_source)
+    and (not coalesce(p_unanswered, false) or g.unanswered > 0)
+    and (p_from is null or g.last_at >= p_from)
+    and (p_to is null or g.first_at < p_to)
+    and (p_before is null or (g.last_at, g.gid) < (p_before, p_before_id))
+  order by g.last_at desc, g.gid desc
+  limit least(greatest(coalesce(p_limit, 30), 1), 100);
+end;
+$$;
+
+-- The questions and answers of one row from admin_search_logs, oldest first.
+create function public.admin_get_log_items(p_id uuid)
+returns table (
+  question_text text, answer_text text, answered boolean, recorded_at timestamptz
+)
+language plpgsql
+stable
+security definer
+set search_path = ''
+as $$
+begin
+  if not public.is_admin() then
+    raise exception 'forbidden' using errcode = '42501';
+  end if;
+
+  return query
+  select l.question_text, l.answer_text, l.answered, l.recorded_at
+  from public.interaction_logs l
+  where l.session_id = p_id or (l.session_id is null and l.log_id = p_id)
+  order by l.recorded_at, l.log_id
+  limit 500;
+end;
+$$;
+
+-- ---------- function privileges ----------
+revoke all on function
+  public.log_student_question(uuid, boolean, text),
+  public.claim_quiet_conversation(interval),
+  public.save_context_logs(uuid, uuid, jsonb),
+  public.admin_search_logs(text, text, boolean, timestamptz, timestamptz, integer, timestamptz, uuid),
+  public.admin_get_log_items(uuid)
+from public, anon, authenticated;
+
+grant execute on function
+  public.log_student_question(uuid, boolean, text),
+  public.claim_quiet_conversation(interval),
+  public.save_context_logs(uuid, uuid, jsonb)
+to service_role;
+
+grant execute on function
+  public.admin_search_logs(text, text, boolean, timestamptz, timestamptz, integer, timestamptz, uuid),
+  public.admin_get_log_items(uuid)
+to authenticated, service_role;
+
+-- ===== migrations/20261208000022_memory_and_topics.sql =====
+-- Migration 22: what OASSIS remembers about each Student, and suggested topics
+-- Memories belong to one Student. Only that Student and the server read them.
+-- A topic groups unanswered questions that one knowledge entry could answer. It
+-- holds no answer: nothing reaches the Knowledge Base until an Admin writes it.
+
+-- ---------- Student memory ----------
+create table public.student_memories (
+  memory_id  uuid         primary key default gen_random_uuid(),
+  profile_id uuid         not null references public.profiles (profile_id) on delete cascade,
+  -- The message it came from. Deleting that message deletes the memory.
+  message_id uuid         references public.messages (message_id) on delete cascade,
+  content    varchar(150) not null check (length(btrim(content)) > 0),
+  saved_at   timestamptz  not null default now()
+);
+
+comment on table public.student_memories is
+  'Short facts a Student told OASSIS about themself. Read only by that Student and the server.';
+
+create unique index student_memories_once_idx
+  on public.student_memories (profile_id, lower(content));
+create index student_memories_message_idx on public.student_memories (message_id);
+
+alter table public.student_details
+  add column memory_on boolean not null default true;
+
+revoke all on table public.student_memories from anon, authenticated;
+grant select on table public.student_memories to authenticated;
+grant all on table public.student_memories to service_role;
+alter table public.student_memories enable row level security;
+
+create policy student_memories_select_own on public.student_memories
+  for select to authenticated
+  using (profile_id = public.current_student_profile_id());
+
+-- Turning it off keeps the list; OASSIS stops using it and adding to it.
+create function public.set_my_memory(p_on boolean)
+returns void
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+  v_pid uuid := public.current_student_profile_id();
+begin
+  if v_pid is null then
+    raise exception 'forbidden' using errcode = '42501';
+  end if;
+  insert into public.student_details (profile_id, memory_on)
+  values (v_pid, p_on)
+  on conflict (profile_id) do update
+    set memory_on = excluded.memory_on, updated_at = now();
+end;
+$$;
+
+-- Deletes the rows for good. Ids of other Students are ignored.
+create function public.delete_my_memories(p_memory_ids uuid[])
+returns integer
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+  v_pid   uuid := public.current_student_profile_id();
+  v_count integer;
+begin
+  if v_pid is null then
+    raise exception 'forbidden' using errcode = '42501';
+  end if;
+  delete from public.student_memories
+  where profile_id = v_pid and memory_id = any (p_memory_ids);
+  get diagnostics v_count = row_count;
+  return v_count;
+end;
+$$;
+
+-- Server-side. p_items: [{text, replaces}], where replaces is a memory_id of the
+-- same Student or null. Keeps the 20 newest.
+create function public.save_student_memories(p_message_id uuid, p_items jsonb)
+returns void
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+  v_pid  uuid;
+  v_item jsonb;
+  v_text text;
+begin
+  -- The lock makes a "Delete message" at the same moment wait, then clean up.
+  select c.student_profile_id into v_pid
+  from public.messages m
+  join public.conversations c on c.conversation_id = m.conversation_id
+  where m.message_id = p_message_id
+    and m.sender_type = 'student'
+    and m.archived_at is null
+  for share of m;
+  if v_pid is null or exists (
+    select 1 from public.student_details d
+    where d.profile_id = v_pid and not d.memory_on
+  ) then
+    return;
+  end if;
+
+  for v_item in select * from jsonb_array_elements(p_items) loop
+    v_text := left(btrim(v_item ->> 'text'), 150);
+    continue when coalesce(v_text, '') = '';
+    delete from public.student_memories
+    where profile_id = v_pid and memory_id = (v_item ->> 'replaces')::uuid;
+    insert into public.student_memories (profile_id, message_id, content, saved_at)
+    values (v_pid, p_message_id, v_text, clock_timestamp())
+    on conflict (profile_id, lower(content)) do nothing;
+  end loop;
+
+  delete from public.student_memories
+  where profile_id = v_pid and memory_id not in (
+    select s.memory_id from public.student_memories s
+    where s.profile_id = v_pid
+    order by s.saved_at desc, s.memory_id
+    limit 20
+  );
+end;
+$$;
+
+-- "Delete message" also removes what OASSIS learned from it.
+create function public.forget_deleted_message()
+returns trigger
+language plpgsql
+security definer
+set search_path = ''
+as $$
+begin
+  delete from public.student_memories where message_id = new.message_id;
+  return null;
+end;
+$$;
+
+create trigger messages_forget_deleted
+  after update of archived_at on public.messages
+  for each row when (old.archived_at is null and new.archived_at is not null)
+  execute function public.forget_deleted_message();
+
+-- ---------- Suggested topics ----------
+create table public.topic_suggestions (
+  suggestion_id     uuid         primary key default gen_random_uuid(),
+  title             varchar(120) not null check (length(btrim(title)) > 0),
+  created_at        timestamptz  not null default now(),
+  resolved_at       timestamptz,
+  resolved_entry_id uuid         references public.knowledge_entries (entry_id) on delete set null
+);
+
+comment on table public.topic_suggestions is
+  'Topics that several unanswered questions ask about. Resolved with an entry when an Admin answers it, without one when dismissed.';
+
+alter table public.unanswered_inquiries
+  add column suggestion_id uuid references public.topic_suggestions (suggestion_id) on delete set null,
+  -- When the AI last looked for a topic for it.
+  add column topic_checked_at timestamptz;
+
+create index unanswered_inquiries_suggestion_idx
+  on public.unanswered_inquiries (suggestion_id);
+
+revoke all on table public.topic_suggestions from anon, authenticated;
+grant all on table public.topic_suggestions to service_role;
+alter table public.topic_suggestions enable row level security;
+
+-- Server-side. Null when there is no new question since the last look. Older
+-- questions without a topic come along, because a new one may match them.
+create function public.get_topic_candidates()
+returns jsonb
+language sql
+stable
+security definer
+set search_path = ''
+as $$
+  select case when exists (
+    select 1 from public.unanswered_inquiries u
+    where u.resolved_at is null and u.suggestion_id is null and u.topic_checked_at is null
+  ) then jsonb_build_object(
+    'topics', coalesce((
+      select jsonb_agg(jsonb_build_object('suggestion_id', s.suggestion_id, 'title', s.title))
+      from public.topic_suggestions s
+      where s.resolved_at is null
+    ), '[]'::jsonb),
+    'questions', (
+      select jsonb_agg(jsonb_build_object('inquiry_id', q.inquiry_id, 'question', q.inquiry_text))
+      from (
+        select u.inquiry_id, u.inquiry_text
+        from public.unanswered_inquiries u
+        where u.resolved_at is null and u.suggestion_id is null
+        order by (u.topic_checked_at is null) desc, u.recorded_at desc
+        limit 60
+      ) q
+    )
+  ) end
+$$;
+
+-- Server-side. p_topics: [{suggestion_id, title, inquiry_ids}]. A new topic needs
+-- two questions; an open topic can take one more.
+create function public.save_topic_suggestions(p_checked_ids uuid[], p_topics jsonb)
+returns integer
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+  v_item  jsonb;
+  v_ids   uuid[];
+  v_topic uuid;
+  v_saved integer := 0;
+begin
+  -- Two runs at once would both group the same questions.
+  perform pg_advisory_xact_lock(hashtext('topic_suggestions'));
+
+  for v_item in select * from jsonb_array_elements(p_topics) loop
+    select array_agg(u.inquiry_id) into v_ids
+    from public.unanswered_inquiries u
+    where u.inquiry_id = any (p_checked_ids)
+      and u.resolved_at is null
+      and u.suggestion_id is null
+      and (v_item -> 'inquiry_ids') ? u.inquiry_id::text;
+    continue when v_ids is null;
+
+    select s.suggestion_id into v_topic
+    from public.topic_suggestions s
+    where s.suggestion_id = (v_item ->> 'suggestion_id')::uuid and s.resolved_at is null;
+    if v_topic is null then
+      continue when cardinality(v_ids) < 2;
+      insert into public.topic_suggestions (title)
+      values (v_item ->> 'title')
+      returning suggestion_id into v_topic;
+    end if;
+
+    update public.unanswered_inquiries
+    set suggestion_id = v_topic
+    where inquiry_id = any (v_ids);
+    v_saved := v_saved + 1;
+  end loop;
+
+  update public.unanswered_inquiries
+  set topic_checked_at = now()
+  where inquiry_id = any (p_checked_ids);
+  return v_saved;
+end;
+$$;
+
+-- Open topics, the most asked first. No names: only the questions.
+create function public.admin_get_topic_suggestions()
+returns table (
+  suggestion_id uuid, title text, question_count bigint,
+  last_asked_at timestamptz, questions jsonb
+)
+language plpgsql
+stable
+security definer
+set search_path = ''
+as $$
+begin
+  if not public.is_admin() then
+    raise exception 'forbidden' using errcode = '42501';
+  end if;
+
+  return query
+  select s.suggestion_id, s.title::text, count(*), max(u.recorded_at),
+         jsonb_agg(jsonb_build_object(
+           'inquiry_id', u.inquiry_id, 'question', u.inquiry_text)
+           order by u.recorded_at desc)
+  from public.topic_suggestions s
+  join public.unanswered_inquiries u
+    on u.suggestion_id = s.suggestion_id and u.resolved_at is null
+  where s.resolved_at is null
+  group by s.suggestion_id
+  order by count(*) desc, max(u.recorded_at) desc;
+end;
+$$;
+
+-- With an entry: answered. Without: dismissed. Its open questions close with it.
+create function public.admin_resolve_topic(
+  p_suggestion_id uuid,
+  p_entry_id uuid default null
+)
+returns void
+language plpgsql
+security definer
+set search_path = ''
+as $$
+begin
+  if not public.is_admin() then
+    raise exception 'forbidden' using errcode = '42501';
+  end if;
+  if p_entry_id is not null and not exists (
+    select 1 from public.knowledge_entries where entry_id = p_entry_id
+  ) then
+    raise exception 'not_found: knowledge entry' using errcode = 'P0002';
+  end if;
+
+  update public.topic_suggestions
+  set resolved_at = now(), resolved_entry_id = p_entry_id
+  where suggestion_id = p_suggestion_id and resolved_at is null;
+  if not found then
+    raise exception 'not_found: open topic' using errcode = 'P0002';
+  end if;
+
+  update public.unanswered_inquiries
+  set resolved_at = now(), resolved_entry_id = p_entry_id
+  where suggestion_id = p_suggestion_id and resolved_at is null;
+end;
+$$;
+
+-- ---------- function privileges ----------
+revoke all on function
+  public.set_my_memory(boolean),
+  public.delete_my_memories(uuid[]),
+  public.save_student_memories(uuid, jsonb),
+  public.forget_deleted_message(),
+  public.get_topic_candidates(),
+  public.save_topic_suggestions(uuid[], jsonb),
+  public.admin_get_topic_suggestions(),
+  public.admin_resolve_topic(uuid, uuid)
+from public, anon, authenticated;
+
+grant execute on function
+  public.set_my_memory(boolean),
+  public.delete_my_memories(uuid[]),
+  public.admin_get_topic_suggestions(),
+  public.admin_resolve_topic(uuid, uuid)
+to authenticated, service_role;
+
+grant execute on function
+  public.save_student_memories(uuid, jsonb),
+  public.get_topic_candidates(),
+  public.save_topic_suggestions(uuid[], jsonb)
+to service_role;
+
 -- ===== seed.sql =====
 -- Development seed data. Safe to re-run (fixed IDs, ON CONFLICT DO NOTHING).
 -- Run AFTER all migrations, as the postgres role (SQL Editor or psql).
@@ -1745,10 +3307,21 @@ insert into public.interaction_logs (log_id, message_id, question_text, recorded
    'Where can I get a visitor parking pass?', '2026-10-05 10:15+00')
 on conflict do nothing;
 
--- ---------- closed chat session ----------
+-- ---------- context log of the two Student questions ----------
 insert into public.chat_sessions
-  (session_id, conversation_id, started_at, last_activity_at, ended_at, extracted_keywords) values
+  (session_id, conversation_id, started_at, last_activity_at, ended_at,
+   title, summary, extracted_keywords) values
   ('00000000-0000-4000-8000-000000000c11', '00000000-0000-4000-8000-0000000000c1',
-   '2026-10-05 09:00+00', '2026-10-05 09:03+00', '2026-10-05 10:03+00',
-   '["documents","enrollment","gym","review","saturday","session"]'::jsonb)
+   '2026-10-05 09:00+00', '2026-10-05 09:03+00', '2026-10-05 09:03+00',
+   'Enrollment and gym schedule',
+   'The Student asked which documents are needed for enrollment and if the gym is open for the Saturday review session.',
+   '["enrollment","documents","gym","saturday review"]'::jsonb)
 on conflict do nothing;
+
+update public.interaction_logs
+set session_id = case when message_id is null then null
+                      else '00000000-0000-4000-8000-000000000c11'::uuid end,
+    answered = log_id = '00000000-0000-4000-8000-000000000b11'
+where log_id in ('00000000-0000-4000-8000-000000000b11',
+                 '00000000-0000-4000-8000-000000000b12',
+                 '00000000-0000-4000-8000-000000000b13');

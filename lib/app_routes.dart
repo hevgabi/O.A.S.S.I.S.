@@ -8,6 +8,8 @@ class AppRoutes {
   //Visitor and Student routes
   static const visitorChat = '/visitor-chat';
   static const studentChat = '/student-chat';
+  static const profile = '/profile';
+  static const profileSetup = '/profile-setup';
 
   // Admin routes
   static const knowledgeBase = '/admin/knowledge-base';

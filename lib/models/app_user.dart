@@ -8,12 +8,14 @@ class AppUser {
     required this.email,
     required this.role,
     required this.status,
+    this.studentId,
   });
 
   final String id;
   final String email;
   final AppUserRole role;
   final AccountStatus status;
+  final String? studentId;
 
   bool get isActive => status == AccountStatus.active;
 }

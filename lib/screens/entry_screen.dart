@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import '../theme/app_colors.dart';
+import '../widgets/fox.dart';
 import '../widgets/oasis_header.dart';
 
 import '../app_routes.dart';
@@ -16,6 +17,8 @@ class EntryScreen extends StatefulWidget {
 class _EntryScreenState extends State<EntryScreen> {
   final _emailController = TextEditingController();
   final _passwordController = TextEditingController();
+  final _passwordFocus = FocusNode();
+  FoxMood _foxMood = FoxMood.wave;
   String? _loginError;
   bool _isSigningIn = false;
   bool _hidePassword = true;
@@ -24,12 +27,17 @@ class _EntryScreenState extends State<EntryScreen> {
 
   static final RegExp _emailPattern = RegExp(r'^[^@\s]+@[^@\s]+\.[^@\s]+$');
 
-  static const Color black = AppColors.ink;
+  @override
+  void initState() {
+    super.initState();
+    _passwordFocus.addListener(() => setState(() {}));
+  }
 
   @override
   void dispose() {
     _emailController.dispose();
     _passwordController.dispose();
+    _passwordFocus.dispose();
     super.dispose();
   }
 
@@ -79,6 +87,7 @@ class _EntryScreenState extends State<EntryScreen> {
       setState(() {
         _isSigningIn = false;
         _loginError = _messageFor(result.failure);
+        _foxMood = FoxMood.sorry;
       });
       return;
     }
@@ -94,7 +103,7 @@ class _EntryScreenState extends State<EntryScreen> {
 
   String _messageFor(AuthFailure? failure) => switch (failure) {
     AuthFailure.accountNotActivated =>
-      'Activate your provisioned Student account before signing in.',
+      'Activate your account first with the code from the admin.',
     AuthFailure.accountDisabled =>
       'This account is disabled. Contact an administrator for help.',
     AuthFailure.invalidActivationCode =>
@@ -115,15 +124,26 @@ class _EntryScreenState extends State<EntryScreen> {
   void _showForgotPassword() {
     showDialog<void>(
       context: context,
-      builder: (context) => AlertDialog(
-        title: const Text('Password help'),
+      builder: (dialogContext) => AlertDialog(
+        title: const Text('Forgot your password?'),
         content: const Text(
-          'Account recovery will be connected to the approved backend. For now, contact the administrator who provisioned your Student account.',
+          'Ask the admin for a reset code. Then enter your email and the code, '
+          'and choose a new password.',
         ),
         actions: [
           TextButton(
-            onPressed: () => Navigator.of(context).pop(),
+            onPressed: () => Navigator.of(dialogContext).pop(),
             child: const Text('Close'),
+          ),
+          FilledButton(
+            onPressed: () {
+              Navigator.of(dialogContext).pop();
+              Navigator.of(context).pushNamed(
+                AppRoutes.activateAccount,
+                arguments: _emailController.text.trim(),
+              );
+            },
+            child: const Text('I have a code'),
           ),
         ],
       ),
@@ -143,185 +163,29 @@ class _EntryScreenState extends State<EntryScreen> {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      backgroundColor: Colors.white,
+      backgroundColor: AppColors.background,
       body: SafeArea(
+        bottom: false,
         child: LayoutBuilder(
           builder: (context, constraints) {
-            final compact = constraints.maxHeight < 650;
-
+            // The fox takes the height that the fields do not need.
+            final height = constraints.maxHeight;
+            final foxSize = (height - 630).clamp(130.0, 280.0);
             return SingleChildScrollView(
               child: ConstrainedBox(
                 constraints: BoxConstraints(minHeight: constraints.maxHeight),
-                child: Center(
-                  child: ConstrainedBox(
-                    constraints: const BoxConstraints(maxWidth: 440),
-                    child: Padding(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 24,
-                        vertical: 32,
-                      ),
-                      child: Column(
-                        mainAxisSize: MainAxisSize.min,
-                        crossAxisAlignment: CrossAxisAlignment.stretch,
-                        children: [
-                          ClipRRect(
-                            borderRadius: BorderRadius.circular(28),
-                            child: OasisHeader(
-                              height: compact ? 150 : 230,
-                              child: Padding(
-                                padding: const EdgeInsets.only(top: 22),
-                                child: Column(
-                                  children: [
-                                    Text(
-                                      'OASSIS',
-                                      style: TextStyle(
-                                        fontSize: compact ? 44 : 52,
-                                        fontWeight: FontWeight.w900,
-                                        letterSpacing: 1,
-                                        height: 1.05,
-                                        color: AppColors.waterDeep,
-                                      ),
-                                    ),
-                                    const SizedBox(height: 4),
-                                    const Text(
-                                      'Campus Companion',
-                                      style: TextStyle(
-                                        fontSize: 18,
-                                        fontWeight: FontWeight.w600,
-                                        letterSpacing: 0.4,
-                                        color: AppColors.earth,
-                                      ),
-                                    ),
-                                  ],
-                                ),
-                              ),
-                            ),
-                          ),
-                          SizedBox(height: compact ? 28 : 40),
-                          const Text(
-                            'Welcome',
-                            textAlign: TextAlign.center,
-                            style: TextStyle(
-                              fontSize: 38,
-                              fontWeight: FontWeight.w700,
-                              color: black,
-                            ),
-                          ),
-                          SizedBox(height: compact ? 36 : 48),
-                          const Text(
-                            'Email',
-                            style: TextStyle(
-                              fontSize: 18,
-                              fontWeight: FontWeight.w500,
-                              color: black,
-                            ),
-                          ),
-                          const SizedBox(height: 10),
-                          Semantics(
-                            label: 'Email address',
-                            textField: true,
-                            child: TextField(
-                              controller: _emailController,
-                              keyboardType: TextInputType.emailAddress,
-                              textInputAction: TextInputAction.next,
-                              onChanged: (_) => _clearErrors(),
-                              decoration: _fieldDecoration(
-                                'Email',
-                                errorText: _emailError,
-                              ),
-                            ),
-                          ),
-                          const SizedBox(height: 26),
-                          const Text(
-                            'Password',
-                            style: TextStyle(
-                              fontSize: 18,
-                              fontWeight: FontWeight.w500,
-                              color: black,
-                            ),
-                          ),
-                          const SizedBox(height: 10),
-                          Semantics(
-                            label: 'Password',
-                            textField: true,
-                            child: TextField(
-                              controller: _passwordController,
-                              obscureText: _hidePassword,
-                              textInputAction: TextInputAction.done,
-                              onChanged: (_) => _clearErrors(),
-                              onSubmitted: (_) => _signIn(),
-                              decoration: _fieldDecoration(
-                                'Password',
-                                errorText: _passwordError,
-                                suffixIcon: IconButton(
-                                  tooltip: _hidePassword
-                                      ? 'Show password'
-                                      : 'Hide password',
-                                  icon: Icon(
-                                    _hidePassword
-                                        ? Icons.visibility_outlined
-                                        : Icons.visibility_off_outlined,
-                                  ),
-                                  onPressed: () => setState(
-                                    () => _hidePassword = !_hidePassword,
-                                  ),
-                                ),
-                              ),
-                            ),
-                          ),
-                          Align(
-                            alignment: Alignment.centerRight,
-                            child: TextButton(
-                              onPressed: _showForgotPassword,
-                              child: const Text('Forgot password?'),
-                            ),
-                          ),
-                          const SizedBox(height: 34),
-                          SizedBox(
-                            height: 58,
-                            child: ElevatedButton(
-                              onPressed: _isSigningIn ? null : _signIn,
-                              child: Text(
-                                _isSigningIn ? 'Signing in...' : 'Sign in',
-                                style: TextStyle(
-                                  fontSize: 22,
-                                  fontWeight: FontWeight.w600,
-                                ),
-                              ),
-                            ),
-                          ),
-                          if (_loginError != null) ...[
-                            const SizedBox(height: 12),
-                            Semantics(
-                              liveRegion: true,
-                              child: Text(
-                                _loginError!,
-                                textAlign: TextAlign.center,
-                                style: const TextStyle(
-                                  color: AppColors.error,
-                                  fontWeight: FontWeight.w600,
-                                ),
-                              ),
-                            ),
-                          ],
-                          const SizedBox(height: 20),
-                          SizedBox(
-                            height: 58,
-                            child: OutlinedButton(
-                              onPressed: _continueAsVisitor,
-                              child: const Text(
-                                'Continue as visitor',
-                                style: TextStyle(
-                                  fontSize: 20,
-                                  fontWeight: FontWeight.w500,
-                                ),
-                              ),
-                            ),
-                          ),
-                        ],
-                      ),
+                child: Column(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  children: [
+                    Container(
+                      constraints: const BoxConstraints(maxWidth: 440),
+                      padding: const EdgeInsets.fromLTRB(24, 20, 24, 8),
+                      child: _form(foxSize),
                     ),
-                  ),
+                    OasisScene(
+                      height: (height - 600 - foxSize).clamp(100, 300),
+                    ),
+                  ],
                 ),
               ),
             );
@@ -331,18 +195,152 @@ class _EntryScreenState extends State<EntryScreen> {
     );
   }
 
+  /// The fox thinks while signing in, and does not look at the password.
+  FoxMood get _currentFoxMood {
+    if (_isSigningIn) return FoxMood.think;
+    if (_foxMood != FoxMood.sorry && _passwordFocus.hasFocus) {
+      return FoxMood.eyesClosed;
+    }
+    return _foxMood;
+  }
+
+  Widget _form(double foxSize) => Column(
+    crossAxisAlignment: CrossAxisAlignment.stretch,
+    children: [
+      Center(
+        child: Fox(
+          size: foxSize,
+          mood: _currentFoxMood,
+          onMoodDone: () => setState(() => _foxMood = FoxMood.idle),
+        ),
+      ),
+      const SizedBox(height: 8),
+      const Center(child: OasisLogo(height: 44)),
+      const SizedBox(height: 6),
+      const Text(
+        'Your campus companion',
+        textAlign: TextAlign.center,
+        style: TextStyle(fontSize: 14, color: AppColors.inkMuted),
+      ),
+      const SizedBox(height: 20),
+      _label('Email'),
+      Semantics(
+        label: 'Email address',
+        textField: true,
+        child: TextField(
+          controller: _emailController,
+          keyboardType: TextInputType.emailAddress,
+          textInputAction: TextInputAction.next,
+          onChanged: (_) => _clearErrors(),
+          decoration: _fieldDecoration(
+            Icons.mail_outline_rounded,
+            hint: 'Enter your email',
+            errorText: _emailError,
+          ),
+        ),
+      ),
+      const SizedBox(height: 14),
+      _label('Password'),
+      Semantics(
+        label: 'Password',
+        textField: true,
+        child: TextField(
+          controller: _passwordController,
+          focusNode: _passwordFocus,
+          obscureText: _hidePassword,
+          textInputAction: TextInputAction.done,
+          onChanged: (_) => _clearErrors(),
+          onSubmitted: (_) => _signIn(),
+          decoration: _fieldDecoration(
+            Icons.lock_outline_rounded,
+            hint: 'Enter your password',
+            errorText: _passwordError,
+            suffixIcon: IconButton(
+              tooltip: _hidePassword ? 'Show password' : 'Hide password',
+              icon: Icon(
+                _hidePassword
+                    ? Icons.visibility_outlined
+                    : Icons.visibility_off_outlined,
+              ),
+              onPressed: () => setState(() => _hidePassword = !_hidePassword),
+            ),
+          ),
+        ),
+      ),
+      Align(
+        alignment: Alignment.centerRight,
+        child: TextButton(
+          onPressed: _showForgotPassword,
+          child: const Text('Forgot password?'),
+        ),
+      ),
+      const SizedBox(height: 4),
+      ElevatedButton(
+        onPressed: _isSigningIn ? null : _signIn,
+        child: Text(_isSigningIn ? 'Signing in...' : 'Sign in'),
+      ),
+      if (_loginError != null) ...[
+        const SizedBox(height: 12),
+        Semantics(
+          liveRegion: true,
+          child: Text(
+            _loginError!,
+            textAlign: TextAlign.center,
+            style: const TextStyle(
+              color: AppColors.error,
+              fontWeight: FontWeight.w600,
+            ),
+          ),
+        ),
+      ],
+      const SizedBox(height: 16),
+      OutlinedButton(
+        onPressed: _continueAsVisitor,
+        style: OutlinedButton.styleFrom(
+          foregroundColor: AppColors.earthDeep,
+          backgroundColor: AppColors.sandSoft,
+        ),
+        child: const Text('Continue as visitor'),
+      ),
+      const SizedBox(height: 4),
+      TextButton(
+        onPressed: _isSigningIn
+            ? null
+            : () => Navigator.of(context).pushNamed(
+                AppRoutes.activateAccount,
+                arguments: _emailController.text.trim(),
+              ),
+        child: const Text(
+          'New student? Activate account',
+          textAlign: TextAlign.center,
+        ),
+      ),
+    ],
+  );
+
+  Widget _label(String text) => Padding(
+    padding: const EdgeInsets.only(bottom: 6),
+    child: Text(
+      text,
+      style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w600),
+    ),
+  );
+
   InputDecoration _fieldDecoration(
-    String hint, {
+    IconData icon, {
+    required String hint,
     String? errorText,
     Widget? suffixIcon,
-  }) {
-    return InputDecoration(
-      hintText: hint,
-      errorText: errorText,
-      errorMaxLines: 2,
-      hintStyle: const TextStyle(fontSize: 18, color: AppColors.inkMuted),
-      suffixIcon: suffixIcon,
-      contentPadding: const EdgeInsets.symmetric(horizontal: 20, vertical: 20),
-    );
-  }
+  }) => InputDecoration(
+    hintText: hint,
+    errorText: errorText,
+    errorMaxLines: 2,
+    prefixIcon: Padding(
+      padding: const EdgeInsets.only(left: 18, right: 12),
+      child: Icon(icon, size: 22, color: AppColors.earth),
+    ),
+    suffixIcon: suffixIcon == null
+        ? null
+        : Padding(padding: const EdgeInsets.only(right: 6), child: suffixIcon),
+  );
 }

@@ -6,6 +6,47 @@
 -- Earlier prototype trigger on auth.users (safe if it does not exist)
 drop trigger if exists on_auth_user_created on auth.users;
 
+-- Migration 22 (student memory and suggested topics; columns go with their tables)
+drop function if exists public.admin_resolve_topic(uuid, uuid);
+drop function if exists public.admin_get_topic_suggestions();
+drop function if exists public.save_topic_suggestions(uuid[], jsonb);
+drop function if exists public.get_topic_candidates();
+drop function if exists public.forget_deleted_message() cascade;
+drop function if exists public.save_student_memories(uuid, jsonb);
+drop function if exists public.delete_my_memories(uuid[]);
+drop function if exists public.set_my_memory(boolean);
+drop table if exists public.student_memories cascade;
+drop table if exists public.topic_suggestions cascade;
+
+-- Migration 21 (context logs; the columns go with their tables)
+drop function if exists public.admin_get_log_items(uuid);
+drop function if exists public.admin_search_logs(text, text, boolean, timestamptz, timestamptz, integer, timestamptz, uuid);
+drop function if exists public.save_context_logs(uuid, uuid, jsonb);
+drop function if exists public.claim_quiet_conversation(interval);
+drop function if exists public.log_student_question(uuid, boolean, text);
+
+-- Migration 20 (student IDs and import; the column goes with its table)
+drop function if exists public.admin_import_students(jsonb);
+drop function if exists public.admin_check_students(jsonb);
+drop function if exists public.admin_list_students(text, integer);
+
+-- Migration 19 (student details, private images, reset codes)
+drop function if exists public.save_my_details(text, text);
+drop table if exists public.student_details cascade;
+drop function if exists public.reserve_image(uuid, uuid, integer, boolean);
+drop function if exists public.admin_issue_activation_code(text, boolean);
+
+-- Migration 18 (private messages; the functions it redefined are dropped below)
+drop function if exists public.log_student_question(uuid, boolean);
+
+-- Migration 17 (entry images; R2 objects are not deleted)
+drop function if exists public.unused_images();
+drop function if exists public.reserve_image(uuid, uuid, integer);
+drop table if exists public.knowledge_images cascade;
+
+-- Migration 16 (entry on/off; the functions it redefined are dropped below)
+alter table if exists public.knowledge_entries drop column if exists is_enabled;
+
 -- Migration 15 (stored file cleanup)
 drop policy if exists knowledge_files_admin_delete on storage.objects;
 drop policy if exists knowledge_files_admin_select on storage.objects;

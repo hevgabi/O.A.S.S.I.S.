@@ -2,25 +2,25 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
-import '../../app_routes.dart';
 import '../../services/admin_service.dart';
-import '../../services/auth_service.dart';
 import '../../theme/app_colors.dart';
-import 'interaction_logs_screen.dart';
-import 'knowledge_base_screen.dart';
-import 'unanswered_inquiries_screen.dart';
 
-/// Admin view for giving Students access: enter a school email, get a one-time
-/// activation code, and see who has activated.
+/// Admin view for giving Students access: enter a student ID and school email, or
+/// import a list, get one-time activation codes, and see who has activated.
 class StudentsScreen extends StatefulWidget {
-  const StudentsScreen({super.key});
+  const StudentsScreen({super.key, this.refresh = 0});
+
+  /// The list reloads when this changes.
+  final int refresh;
 
   @override
   State<StudentsScreen> createState() => _StudentsScreenState();
 }
 
 class _StudentsScreenState extends State<StudentsScreen> {
+  final _studentId = TextEditingController();
   final _email = TextEditingController();
+  final _search = TextEditingController();
   late Future<List<StudentAccount>> _studentsFuture;
   bool _issuing = false;
   String? _error;
@@ -32,13 +32,23 @@ class _StudentsScreenState extends State<StudentsScreen> {
   }
 
   @override
+  void didUpdateWidget(StudentsScreen oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.refresh != oldWidget.refresh) {
+      _load();
+    }
+  }
+
+  @override
   void dispose() {
+    _studentId.dispose();
     _email.dispose();
+    _search.dispose();
     super.dispose();
   }
 
   void _load() {
-    _studentsFuture = AdminService.instance.getStudents();
+    _studentsFuture = AdminService.instance.getStudents(search: _search.text);
   }
 
   static String _formatDate(DateTime date) {
@@ -46,24 +56,90 @@ class _StudentsScreenState extends State<StudentsScreen> {
     return '${local.month}/${local.day}/${local.year}';
   }
 
-  Future<void> _issue(String email) async {
-    if (email.trim().isEmpty) {
-      setState(() => _error = 'Enter the student email.');
+  Future<void> _resetPassword(String email) async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: const Text('Make a reset code?'),
+        content: Text(
+          'Anyone with this code can set a new password for $email. Give it '
+          'only to that student, after checking who they are.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(dialogContext, false),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(dialogContext, true),
+            child: const Text('Make code'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed == true && mounted) await _issue(email, reset: true);
+  }
+
+  Future<void> _issue(String email, {bool reset = false}) => _run(() async {
+    final code = await AdminService.instance.issueActivationCode(
+      email,
+      reset: reset,
+    );
+    if (!mounted) return;
+    _finish();
+    await _showCode(code, reset);
+  });
+
+  Future<void> _add() async {
+    if (_studentId.text.trim().isEmpty || _email.text.trim().isEmpty) {
+      setState(() => _error = 'Enter the student ID and email.');
       return;
     }
+    await _run(() async {
+      final results = await AdminService.instance.importStudents([
+        (studentId: _studentId.text, email: _email.text),
+      ]);
+      if (!mounted) return;
+      final student = results.single;
+      if (student.status == 'error' || student.status == 'active') {
+        setState(() {
+          _issuing = false;
+          _error = student.status == 'active'
+              ? 'This student already has an active account.'
+              : '${student.note}.';
+        });
+        return;
+      }
+      _studentId.clear();
+      _email.clear();
+      _finish();
+      final code = student.code;
+      if (code == null) {
+        ScaffoldMessenger.of(
+          context,
+        ).showSnackBar(const SnackBar(content: Text('Student ID saved.')));
+        return;
+      }
+      await _showCode((
+        email: student.email,
+        code: code,
+        expiresAt: student.expiresAt!,
+      ), false);
+    });
+  }
+
+  void _finish() => setState(() {
+    _issuing = false;
+    _load();
+  });
+
+  Future<void> _run(Future<void> Function() action) async {
     setState(() {
       _issuing = true;
       _error = null;
     });
     try {
-      final code = await AdminService.instance.issueActivationCode(email);
-      if (!mounted) return;
-      _email.clear();
-      setState(() {
-        _issuing = false;
-        _load();
-      });
-      await _showCode(code);
+      await action();
     } on PostgrestException catch (error) {
       if (!mounted) return;
       setState(() {
@@ -84,11 +160,11 @@ class _StudentsScreenState extends State<StudentsScreen> {
   static String _capitalize(String text) =>
       text.isEmpty ? text : '${text[0].toUpperCase()}${text.substring(1)}.';
 
-  Future<void> _showCode(ActivationCode code) => showDialog<void>(
+  Future<void> _showCode(ActivationCode code, bool reset) => showDialog<void>(
     context: context,
     barrierDismissible: false,
     builder: (dialogContext) => AlertDialog(
-      title: const Text('Activation code'),
+      title: Text(reset ? 'Reset code' : 'Activation code'),
       content: Column(
         mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -100,7 +176,7 @@ class _StudentsScreenState extends State<StudentsScreen> {
             padding: const EdgeInsets.symmetric(vertical: 16),
             decoration: BoxDecoration(
               color: AppColors.waterTint,
-              borderRadius: BorderRadius.circular(12),
+              borderRadius: BorderRadius.circular(18),
             ),
             child: SelectableText(
               code.code,
@@ -115,8 +191,9 @@ class _StudentsScreenState extends State<StudentsScreen> {
           ),
           const SizedBox(height: 14),
           Text(
-            'Give this code to the student. They enter it on "Activate '
-            'account" with their email and choose their own password. '
+            'Give this code to the student. They open '
+            '"${reset ? 'Forgot password' : 'Activate account'}" on the sign-in '
+            'page, enter it with their email, and choose their own password. '
             'It works once and expires on ${_formatDate(code.expiresAt)}.',
             style: const TextStyle(fontSize: 14, height: 1.4),
           ),
@@ -146,99 +223,78 @@ class _StudentsScreenState extends State<StudentsScreen> {
     ),
   );
 
-  void _navigateTo(int index) {
-    final page = switch (index) {
-      0 => const KnowledgeBaseScreen(),
-      1 => const UnansweredInquiriesScreen(),
-      2 => const InteractionLogsScreen(),
-      _ => null,
-    };
-    if (page != null) {
-      Navigator.of(
-        context,
-      ).pushReplacement(MaterialPageRoute<void>(builder: (_) => page));
-    }
-  }
-
-  void _logOut() {
-    AuthService.instance.signOut();
-    Navigator.of(
-      context,
-    ).pushNamedAndRemoveUntil(AppRoutes.entry, (_) => false);
-  }
-
   @override
   Widget build(BuildContext context) {
-    return Scaffold(
-      backgroundColor: AppColors.background,
-      appBar: AppBar(
-        title: const Text('Students'),
-        titleTextStyle: const TextStyle(
-          color: AppColors.ink,
-          fontSize: 20,
-          fontWeight: FontWeight.w700,
+    return ListView(
+      padding: const EdgeInsets.fromLTRB(20, 8, 20, 20),
+      children: [
+        _issueCard(),
+        const SizedBox(height: 22),
+        const Text(
+          'Student accounts',
+          style: TextStyle(fontWeight: FontWeight.w700, fontSize: 16),
         ),
-        backgroundColor: AppColors.background,
-        elevation: 0,
-        actions: [
-          TextButton.icon(
-            onPressed: _logOut,
-            icon: const Icon(Icons.logout_outlined, size: 18),
-            label: const Text('Log out'),
-            style: TextButton.styleFrom(foregroundColor: AppColors.ink),
+        const SizedBox(height: 10),
+        TextField(
+          controller: _search,
+          textInputAction: TextInputAction.search,
+          autocorrect: false,
+          onSubmitted: (_) => setState(_load),
+          decoration: InputDecoration(
+            hintText: 'Search email or student ID',
+            suffixIcon: IconButton(
+              tooltip: 'Search',
+              onPressed: () => setState(_load),
+              icon: const Icon(Icons.search),
+            ),
           ),
-        ],
-      ),
-      body: ListView(
-        padding: const EdgeInsets.fromLTRB(20, 8, 20, 20),
-        children: [
-          _issueCard(),
-          const SizedBox(height: 22),
-          const Text(
-            'Student accounts',
-            style: TextStyle(fontWeight: FontWeight.w700, fontSize: 16),
-          ),
-          const SizedBox(height: 10),
-          FutureBuilder<List<StudentAccount>>(
-            future: _studentsFuture,
-            builder: (context, snapshot) {
-              if (snapshot.connectionState == ConnectionState.waiting) {
-                return const Padding(
-                  padding: EdgeInsets.all(32),
-                  child: Center(child: CircularProgressIndicator()),
-                );
-              }
-              if (snapshot.hasError) {
-                return _state(
-                  'Could not load students.',
-                  action: TextButton(
-                    onPressed: () => setState(_load),
-                    child: const Text('Retry'),
+        ),
+        const SizedBox(height: 10),
+        FutureBuilder<List<StudentAccount>>(
+          future: _studentsFuture,
+          builder: (context, snapshot) {
+            if (snapshot.connectionState == ConnectionState.waiting &&
+                !snapshot.hasData) {
+              return const Padding(
+                padding: EdgeInsets.all(32),
+                child: Center(child: CircularProgressIndicator()),
+              );
+            }
+            if (snapshot.hasError) {
+              return _state(
+                'Could not load students.',
+                action: TextButton(
+                  onPressed: () => setState(_load),
+                  child: const Text('Retry'),
+                ),
+              );
+            }
+            final students = snapshot.data ?? const <StudentAccount>[];
+            if (students.isEmpty) {
+              return _state(
+                _search.text.trim().isEmpty
+                    ? 'No students yet.'
+                    : 'No student matches this search.',
+              );
+            }
+            return Column(
+              children: [
+                ...students.map(_studentCard),
+                if (students.length == AdminService.studentListLimit)
+                  _state(
+                    'Only the first ${students.length} are shown. Search to '
+                    'find others.',
                   ),
-                );
-              }
-              final students = snapshot.data ?? const <StudentAccount>[];
-              if (students.isEmpty) return _state('No students yet.');
-              return Column(children: students.map(_studentCard).toList());
-            },
-          ),
-        ],
-      ),
-      bottomNavigationBar: NavigationBar(
-        selectedIndex: 3,
-        onDestinationSelected: _navigateTo,
-        destinations: adminDestinations,
-      ),
+              ],
+            );
+          },
+        ),
+      ],
     );
   }
 
-  Widget _issueCard() => Container(
-    padding: const EdgeInsets.all(16),
-    decoration: BoxDecoration(
-      color: AppColors.white,
-      border: Border.all(color: AppColors.line),
-      borderRadius: BorderRadius.circular(12),
-    ),
+  Widget _issueCard() => Padding(
+    padding: const EdgeInsets.only(bottom: 8),
     child: Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
@@ -248,26 +304,34 @@ class _StudentsScreenState extends State<StudentsScreen> {
         ),
         const SizedBox(height: 6),
         const Text(
-          'Enter the student\'s email to get a one-time activation code.',
+          'Enter the student\'s ID and email to get a one-time activation code.',
           style: TextStyle(color: AppColors.inkMuted, fontSize: 13),
         ),
         const SizedBox(height: 12),
+        TextField(
+          controller: _studentId,
+          autocorrect: false,
+          textInputAction: TextInputAction.next,
+          decoration: const InputDecoration(labelText: 'Student ID'),
+        ),
+        const SizedBox(height: 10),
         TextField(
           controller: _email,
           keyboardType: TextInputType.emailAddress,
           autocorrect: false,
           textInputAction: TextInputAction.done,
-          onSubmitted: _issuing ? null : _issue,
+          onSubmitted: _issuing ? null : (_) => _add(),
           decoration: InputDecoration(
-            hintText: 'student@email.com',
+            labelText: 'School email',
             errorText: _error,
+            errorMaxLines: 3,
           ),
         ),
         const SizedBox(height: 12),
         SizedBox(
           width: double.infinity,
           child: ElevatedButton.icon(
-            onPressed: _issuing ? null : () => _issue(_email.text),
+            onPressed: _issuing ? null : _add,
             icon: _issuing
                 ? const SizedBox(
                     width: 18,
@@ -302,10 +366,7 @@ class _StudentsScreenState extends State<StudentsScreen> {
       margin: const EdgeInsets.only(bottom: 10),
       elevation: 0,
       color: AppColors.white,
-      shape: RoundedRectangleBorder(
-        side: const BorderSide(color: AppColors.line),
-        borderRadius: BorderRadius.circular(12),
-      ),
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
       child: Padding(
         padding: const EdgeInsets.fromLTRB(15, 12, 8, 12),
         child: Row(
@@ -321,6 +382,14 @@ class _StudentsScreenState extends State<StudentsScreen> {
                       fontSize: 15,
                     ),
                   ),
+                  if (student.studentId case final id?)
+                    Text(
+                      id,
+                      style: const TextStyle(
+                        color: AppColors.inkMuted,
+                        fontSize: 13,
+                      ),
+                    ),
                   const SizedBox(height: 4),
                   Text(
                     detail == null ? label : '$label · $detail',
@@ -333,6 +402,13 @@ class _StudentsScreenState extends State<StudentsScreen> {
               TextButton(
                 onPressed: _issuing ? null : () => _issue(student.email),
                 child: Text(codeExpires == null ? 'Make code' : 'New code'),
+              ),
+            if (student.status == 'active')
+              TextButton(
+                onPressed: _issuing
+                    ? null
+                    : () => _resetPassword(student.email),
+                child: const Text('Reset password'),
               ),
           ],
         ),
@@ -350,27 +426,3 @@ class _StudentsScreenState extends State<StudentsScreen> {
     ),
   );
 }
-
-/// Bottom navigation shared by the admin screens.
-const adminDestinations = [
-  NavigationDestination(
-    icon: Icon(Icons.menu_book_outlined),
-    selectedIcon: Icon(Icons.menu_book),
-    label: 'Knowledge Base',
-  ),
-  NavigationDestination(
-    icon: Icon(Icons.help_outline),
-    selectedIcon: Icon(Icons.help),
-    label: 'Unanswered',
-  ),
-  NavigationDestination(
-    icon: Icon(Icons.receipt_long_outlined),
-    selectedIcon: Icon(Icons.receipt_long),
-    label: 'Logs',
-  ),
-  NavigationDestination(
-    icon: Icon(Icons.badge_outlined),
-    selectedIcon: Icon(Icons.badge),
-    label: 'Students',
-  ),
-];

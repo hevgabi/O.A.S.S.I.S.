@@ -9,10 +9,10 @@ indexes, extra checks) is additive and listed under "Decisions".
 
 ```
 supabase/
-  migrations/      15 ordered SQL files (apply in filename order)
+  migrations/      22 ordered SQL files (apply in filename order)
   rollback/        rollback_all.sql (reverse order, dev only)
   seed.sql         development data for every role
-  tests/           access_checks.sql (149 PASS/FAIL checks, self-cleaning)
+  tests/           access_checks.sql (241 PASS/FAIL checks, self-cleaning)
   all_in_one_dev_setup.sql   generated: rollback + migrations + seed
 docs/backend_service_contracts.md   what other members call
 env.example.json                    variable names only (no secrets)
@@ -37,6 +37,13 @@ env.example.json                    variable names only (no secrets)
 | 13 | `..._documents_retrieval_cache.sql` | pgvector; `knowledge_documents` (+ `knowledge_entries.source_document_id`, `knowledge-files` bucket); `knowledge_embeddings`; `response_cache`; `reply_traces`; server-only `entries_needing_embedding`, `match_knowledge`, `knowledge_version` |
 | 14 | `..._large_documents.sql` | files up to 20 MB uploaded straight to `knowledge-files` (Admin insert policy); `knowledge_documents.total_parts`, `parts_done`, `gemini_file` for reading in parts |
 | 15 | `..._document_file_cleanup.sql` | Admin select/delete on `knowledge-files`, so deleting a file record also removes the stored original |
+| 16 | `..._entry_on_off.sql` | `knowledge_entries.is_enabled`: Admins turn an entry, or every entry from one file, off without unpublishing it. Retrieval, embeddings and the cache version skip entries that are off |
+| 17 | `..._entry_images.sql` | `knowledge_images` (every object in the R2 bucket and its size); `image_id` on `knowledge_entries` and `messages`; server-only `reserve_image` (refuses uploads past 9 GB in total) and `unused_images` |
+| 18 | `..._private_messages.sql` | `send_student_message` no longer logs the message; server-only `log_student_question` logs it after `chat-reply` knows it is an ordinary question, so venting and crisis messages never reach the Admin. Session keywords come only from logged messages |
+| 19 | `..._student_details.sql` | `student_details` (optional nickname, about me and photo; read only by that Student and the server) and `save_my_details`; `knowledge_images.is_private`; `admin_issue_activation_code` can issue a one-day password reset code for an active Student |
+| 20 | `..._student_import.sql` | `profiles.student_id` (unique, Students only); `admin_check_students` previews a list and `admin_import_students` adds it and issues codes, 50 at a time; `admin_list_students` takes a search and a limit |
+| 21 | `..._context_logs.sql` | Deleting a message also hides the OASSIS reply. `chat_sessions` holds context logs (title, summary, keywords) and `interaction_logs` gets `session_id`, `answer_text` and `answered`. `build-logs` writes them through `claim_quiet_conversation` and `save_context_logs`; Admins use `admin_search_logs` and `admin_get_log_items`. Removes the one-hour procedure |
+| 22 | `..._memory_and_topics.sql` | `student_memories` (what OASSIS remembers; read only by that Student and the server, up to 20, deleted with the message it came from) and `student_details.memory_on`. `topic_suggestions` groups unanswered questions that one entry could answer. It holds no answer: an Admin writes the entry, then `admin_resolve_topic` closes the topic |
 
 ## Environment variable names (values never go in Git)
 
@@ -99,14 +106,14 @@ forward-only corrective migrations.
 Re-runnable. Provides: one **provisioned** Student, one **active** Student, one
 Admin; **published**, **pending_approval**, and **draft** knowledge entries;
 Student messages, OASSIS responses, one feedback record; a Student-originated
-and a Visitor-originated unanswered inquiry; Student and Visitor logs; a closed
-chat session with keywords.
+and a Visitor-originated unanswered inquiry; Student and Visitor logs; a context
+log with two questions.
 
 ## Test results (item 15)
 
 `tests/access_checks.sql` covers: unique conversation, feedback uniqueness and
 target validation, role limits, nullable Visitor `message_id`, soft archive,
-published-only retrieval, one-hour inactivity, and access-denied cases for
+published-only retrieval, context logs after 10 quiet minutes, and access-denied cases for
 Student, Admin, Visitor, disabled and provisioned accounts.
 
 * **Migration 11 (2026-12-06):** its 11 new checks were run on Oassis-1 inside a
@@ -121,6 +128,28 @@ Student, Admin, Visitor, disabled and provisioned accounts.
   a rolled-back transaction and pass. The live chatbot passes 10/10 cases in
   `evals/cases.json` (`node supabase/evals/run_evals.mjs`; the questions are
   logged as Visitor questions).
+* **Migration 18 (2026-12-07):** its 7 new checks and the 4 send and idle-session
+  checks it affects were run on Oassis-1 inside a rolled-back transaction and
+  pass. The live chatbot passes 19/19 cases in `evals/cases.json` with prompt
+  2.1. The full 167-check suite has not been rerun on a clean database.
+* **Migration 19 (2026-12-07):** sections 8, 11 and 13 (37 checks) were run on
+  Oassis-1 inside a rolled-back transaction and pass. The live chatbot passes
+  19/19 cases with prompt 2.2, as a Visitor. Saving a profile and photo as a
+  signed-in Student has not been tested on Oassis-1. The full 182-check suite
+  has not been rerun on a clean database.
+* **Migration 20 (2026-12-07):** sections 8, 13 and 14 (41 checks) were run on Oassis-1
+  inside a rolled-back transaction and pass. Checking 10,000 rows took 0.3 s
+  and importing 50 took 1 s. The full 194-check suite has not been rerun on a
+  clean database.
+* **Migration 22 (2026-12-08):** the full suite, 241/241, passes on a clean local
+  in-memory Postgres (setup run twice, rollback included). It was also applied on
+  top of migration 21 with older data. Applied to the live project (Oassis-1) the same
+  day with `chat-reply` and `build-logs`; row counts did not change and Visitors are
+  denied. Memory and topic grouping still need a live try as Student and Admin.
+* **Migration 21 (2026-12-08):** the full suite, 216/216, passes on a clean local
+  PostgreSQL (PGlite) with the Supabase roles, `auth` and `storage` emulated.
+  The setup was run twice (rollback included), and migration 21 was also applied
+  over a database with the older data. Applied to Oassis-1 the same day; the suite was not run there.
 * **Verified here (migrations 1-10):** 112/112 pass on PostgreSQL 16 with Supabase's
   `anon` / `authenticated` / `service_role` roles and `auth.jwt()` emulated.
   The suite was mutation-checked (deliberately broken rules make it fail), and
@@ -145,10 +174,13 @@ Student, Admin, Visitor, disabled and provisioned accounts.
   Function proxy before production.
 * **Profile provisioning and disabling** are done with the service role or the
   dashboard; the dictionary defines no Admin account-management operation.
-* **Idle sessions** close lazily on the Student's next message and when
-  `close_idle_chat_sessions()` runs. Schedule it (pg_cron or an Edge Function)
-  for tidy keyword extraction. `ended_at` is the closing time, not
-  last-activity + 1 hour.
+* **Context logs** have no scheduler. `build-logs` runs when an Admin opens Logs
+  and after each Student reply, and takes conversations quiet for 10 minutes.
+  Until then, and if Gemini fails, each question is listed on its own.
+* **Delete is a soft delete.** The message and its reply are hidden from the
+  Student and the AI; the rows stay, and so does the Admin copy of a logged question.
+* **Answers in the logs** are kept only for campus replies, and only when every
+  earlier message the AI saw was logged too. The nickname is replaced.
 * **Status mapping for the UI.** Old `needsVerification` ↔ `pending_approval`;
   new Admin entries may also be `draft`. The Admin lists return
   `source` ('student'/'visitor') and `student_email`; the old `questioner` and
@@ -170,10 +202,10 @@ Student, Admin, Visitor, disabled and provisioned accounts.
 | 6 | `response_feedback` | Done (UNIQUE + OASSIS-target trigger) |
 | 7 | `knowledge_entries`, published-only retrieval | Done |
 | 8 | Inquiries and logs, nullable `message_id` | Done |
-| 9 | `chat_sessions`, one-hour procedure | Done (not a user use case) |
+| 9 | `chat_sessions`, context logs after 10 quiet minutes | Done (not a user use case) |
 | 10 | Seed data for each role | Done |
 | 11 | Least-privilege rules | Done (RLS + column grants) |
 | 12 | Service contracts | Done (`docs/backend_service_contracts.md`) |
-| 13 | Test queries | Done (149 checks) |
+| 13 | Test queries | Done (241 checks) |
 | 14 | Backend README | Done (this file) |
 | 15 | Clean-DB run with results | Verified on emulated Postgres; **run on the real dev project and report** |

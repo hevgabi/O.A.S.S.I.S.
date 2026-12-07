@@ -6,7 +6,10 @@ import 'app_colors.dart';
 class AppTheme {
   AppTheme._();
 
-  static const double _radius = 14;
+  static const double _radius = 18;
+
+  // Component text styles replace the default one, so each must name the font.
+  static const _font = 'PlusJakartaSans';
 
   static final ColorScheme _scheme =
       ColorScheme.fromSeed(
@@ -31,22 +34,37 @@ class AppTheme {
         surfaceTint: Colors.transparent,
       );
 
-  static OutlineInputBorder _border(Color color, double width) =>
+  // Fields have no outline at rest: white on the warm page is the edge.
+  static OutlineInputBorder _border([Color? color, double width = 1.6]) =>
       OutlineInputBorder(
         borderRadius: BorderRadius.circular(_radius),
-        borderSide: BorderSide(color: color, width: width),
+        borderSide: color == null
+            ? BorderSide.none
+            : BorderSide(color: color, width: width),
       );
 
   static final light = ThemeData(
     useMaterial3: true,
-    fontFamily: 'PlusJakartaSans',
+    fontFamily: _font,
     colorScheme: _scheme,
     scaffoldBackgroundColor: AppColors.background,
-    textTheme: ThemeData.light().textTheme.apply(
-      fontFamily: 'PlusJakartaSans',
-      bodyColor: AppColors.ink,
-      displayColor: AppColors.ink,
-    ),
+    // Material's default letter spacing is too loose for this font.
+    textTheme:
+        const TextTheme(
+          titleLarge: TextStyle(letterSpacing: -0.4),
+          titleMedium: TextStyle(letterSpacing: 0),
+          titleSmall: TextStyle(letterSpacing: 0),
+          bodyLarge: TextStyle(letterSpacing: 0),
+          bodyMedium: TextStyle(letterSpacing: 0),
+          bodySmall: TextStyle(letterSpacing: 0),
+          labelLarge: TextStyle(letterSpacing: 0),
+          labelMedium: TextStyle(letterSpacing: 0),
+          labelSmall: TextStyle(letterSpacing: 0),
+        ).apply(
+          fontFamily: _font,
+          bodyColor: AppColors.ink,
+          displayColor: AppColors.ink,
+        ),
     appBarTheme: const AppBarTheme(
       backgroundColor: AppColors.background,
       foregroundColor: AppColors.ink,
@@ -54,6 +72,7 @@ class AppTheme {
       scrolledUnderElevation: 0,
       centerTitle: false,
       titleTextStyle: TextStyle(
+        fontFamily: _font,
         color: AppColors.ink,
         fontSize: 20,
         fontWeight: FontWeight.w700,
@@ -65,9 +84,14 @@ class AppTheme {
         foregroundColor: AppColors.white,
         disabledBackgroundColor: AppColors.waterTint,
         disabledForegroundColor: AppColors.inkMuted,
-        minimumSize: const Size(64, 52),
-        elevation: 0,
-        textStyle: const TextStyle(fontSize: 17, fontWeight: FontWeight.w700),
+        minimumSize: const Size(64, 56),
+        elevation: 4,
+        shadowColor: AppColors.water.withValues(alpha: 0.35),
+        textStyle: const TextStyle(
+          fontFamily: _font,
+          fontSize: 16,
+          fontWeight: FontWeight.w700,
+        ),
         shape: RoundedRectangleBorder(
           borderRadius: BorderRadius.circular(_radius),
         ),
@@ -86,9 +110,14 @@ class AppTheme {
     outlinedButtonTheme: OutlinedButtonThemeData(
       style: OutlinedButton.styleFrom(
         foregroundColor: AppColors.waterDeep,
-        minimumSize: const Size(64, 52),
-        side: const BorderSide(color: AppColors.water, width: 1.4),
-        textStyle: const TextStyle(fontSize: 17, fontWeight: FontWeight.w600),
+        backgroundColor: AppColors.waterTint,
+        minimumSize: const Size(64, 56),
+        side: BorderSide.none,
+        textStyle: const TextStyle(
+          fontFamily: _font,
+          fontSize: 16,
+          fontWeight: FontWeight.w600,
+        ),
         shape: RoundedRectangleBorder(
           borderRadius: BorderRadius.circular(_radius),
         ),
@@ -97,18 +126,21 @@ class AppTheme {
     textButtonTheme: TextButtonThemeData(
       style: TextButton.styleFrom(
         foregroundColor: AppColors.waterDeep,
-        textStyle: const TextStyle(fontWeight: FontWeight.w600),
+        textStyle: const TextStyle(
+          fontFamily: _font,
+          fontWeight: FontWeight.w600,
+        ),
       ),
     ),
     inputDecorationTheme: InputDecorationTheme(
       filled: true,
       fillColor: AppColors.white,
       hintStyle: const TextStyle(color: AppColors.inkMuted),
-      contentPadding: const EdgeInsets.symmetric(horizontal: 18, vertical: 16),
-      border: _border(AppColors.line, 1.2),
-      enabledBorder: _border(AppColors.line, 1.2),
-      focusedBorder: _border(AppColors.water, 2),
-      errorBorder: _border(AppColors.error, 1.4),
+      contentPadding: const EdgeInsets.symmetric(horizontal: 20, vertical: 18),
+      border: _border(),
+      enabledBorder: _border(),
+      focusedBorder: _border(AppColors.water),
+      errorBorder: _border(AppColors.error),
       focusedErrorBorder: _border(AppColors.error, 2),
       errorStyle: const TextStyle(
         color: AppColors.error,
@@ -119,13 +151,11 @@ class AppTheme {
       color: AppColors.white,
       elevation: 0,
       margin: EdgeInsets.zero,
-      shape: RoundedRectangleBorder(
-        side: const BorderSide(color: AppColors.line),
-        borderRadius: BorderRadius.circular(16),
-      ),
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
     ),
     chipTheme: ChipThemeData(
       labelStyle: const TextStyle(
+        fontFamily: _font,
         color: AppColors.ink,
         fontSize: 12,
         fontWeight: FontWeight.w600,
@@ -133,15 +163,25 @@ class AppTheme {
       side: BorderSide.none,
       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
     ),
+    // The page color, so white fields stay visible on dialogs.
     dialogTheme: DialogThemeData(
-      backgroundColor: AppColors.white,
+      backgroundColor: AppColors.background,
       surfaceTintColor: Colors.transparent,
-      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+      titleTextStyle: const TextStyle(
+        fontFamily: _font,
+        color: AppColors.ink,
+        fontSize: 20,
+        fontWeight: FontWeight.w700,
+      ),
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(28)),
     ),
     snackBarTheme: SnackBarThemeData(
       behavior: SnackBarBehavior.floating,
       backgroundColor: AppColors.ink,
-      contentTextStyle: const TextStyle(color: AppColors.white),
+      contentTextStyle: const TextStyle(
+        fontFamily: _font,
+        color: AppColors.white,
+      ),
       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
     ),
     popupMenuTheme: PopupMenuThemeData(
@@ -162,6 +202,7 @@ class AppTheme {
       ),
       labelTextStyle: WidgetStateProperty.resolveWith(
         (states) => TextStyle(
+          fontFamily: _font,
           fontSize: 12,
           fontWeight: states.contains(WidgetState.selected)
               ? FontWeight.w700

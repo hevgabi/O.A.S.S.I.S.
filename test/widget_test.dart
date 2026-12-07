@@ -21,6 +21,13 @@ class _FakeAuthBackend implements AuthBackend {
   Future<void> signOut() async {}
 
   @override
+  Future<AuthFailure?> changePassword({
+    required String email,
+    required String currentPassword,
+    required String newPassword,
+  }) async => null;
+
+  @override
   Future<AuthResult> activateStudent({
     required String email,
     required String activationCode,
@@ -36,7 +43,12 @@ class _FakeAuthBackend implements AuthBackend {
 
 Future<void> _pumpPastSplash(WidgetTester tester) async {
   await tester.pumpWidget(const MyApp());
-  await tester.pump(const Duration(seconds: 3));
+  await tester.pump(const Duration(seconds: 5));
+  await tester.pumpAndSettle();
+}
+
+Future<void> _openMenu(WidgetTester tester) async {
+  await tester.tap(find.byTooltip('Open navigation menu'));
   await tester.pumpAndSettle();
 }
 
@@ -98,7 +110,6 @@ void main() {
       );
       expect(edited.editedAt, isNotNull);
 
-      await chat.archiveStudentMessage(messageId: edited.id);
       final feedback = await chat.upsertResponseFeedback(
         responseMessageId: sent.last.id,
         rating: ResponseRating.up,
@@ -109,6 +120,15 @@ void main() {
           responseMessageId: sent.last.id,
         ))?.rating,
         ResponseRating.up,
+      );
+
+      await chat.archiveStudentMessage(messageId: edited.id);
+      final afterDelete = await chat.fetchMessages(
+        conversationId: conversation.id,
+      );
+      expect(
+        afterDelete.messages.map((message) => message.id),
+        isNot(anyOf(contains(sent.first.id), contains(sent.last.id))),
       );
       AuthService.instance.signOut();
     },
@@ -176,14 +196,14 @@ void main() {
   ) async {
     AuthService.instance.signOut();
     await tester.pumpWidget(const MyApp());
-    await tester.pump(const Duration(seconds: 3));
+    await tester.pump(const Duration(seconds: 5));
     await tester.pumpAndSettle();
 
     final navigator = tester.state<NavigatorState>(find.byType(Navigator));
     navigator.pushNamed(AppRoutes.studentChat);
     await tester.pumpAndSettle();
 
-    expect(find.text('Welcome'), findsOneWidget);
+    expect(find.text('Your campus companion'), findsOneWidget);
     expect(find.text('Student'), findsNothing);
   });
 
@@ -202,10 +222,10 @@ void main() {
     expect(find.text('Student'), findsOneWidget);
     expect(find.text('OASSIS'), findsWidgets);
     expect(find.byType(TextField), findsOneWidget);
-    expect(find.text('Send'), findsOneWidget);
+    expect(find.byTooltip('Send'), findsOneWidget);
 
     await tester.enterText(find.byType(TextField), 'noreply question');
-    await tester.tap(find.text('Send'));
+    await tester.tap(find.byTooltip('Send'));
     await tester.pumpAndSettle();
     expect(find.text('Ask OASSIS again'), findsOneWidget);
     await tester.tap(find.text('Ask OASSIS again'));
@@ -221,10 +241,126 @@ void main() {
     expect(find.text('Student'), findsOneWidget);
     expect(find.text('Knowledge Base'), findsNothing);
 
+    expect(find.text('Log out'), findsNothing);
+    await _openMenu(tester);
+    expect(find.text('student@mail.com'), findsOneWidget);
+    await tester.tap(find.text('Change password'));
+    await tester.pumpAndSettle();
+    expect(find.text('Current password'), findsOneWidget);
+    await tester.tap(find.text('Cancel'));
+    await tester.pumpAndSettle();
+
+    await _openMenu(tester);
+    await tester.tap(find.text('Profile'));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byType(TextField).at(0), 'Jo');
+    await tester.pumpAndSettle();
+    await tester.ensureVisible(find.text('Save profile'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Save profile'));
+    await tester.pumpAndSettle();
+    expect(find.text('Profile saved.'), findsOneWidget);
+    await tester.pageBack();
+    await tester.pumpAndSettle();
+    expect(find.text('Jo'), findsOneWidget);
+
+    await _openMenu(tester);
     await tester.tap(find.text('Log out'));
     await tester.pumpAndSettle();
 
-    expect(find.text('Welcome'), findsOneWidget);
+    expect(find.text('Your campus companion'), findsOneWidget);
+  });
+
+  testWidgets('A new Student can skip profile setup after activation', (
+    WidgetTester tester,
+  ) async {
+    AuthService.instance.signOut();
+    final issued = await AdminService.instance.issueActivationCode(
+      'setup@mail.com',
+    );
+    await _pumpPastSplash(tester);
+    final activate = find.text('New student? Activate account');
+    await tester.ensureVisible(activate);
+    await tester.pumpAndSettle();
+    await tester.tap(activate);
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byType(TextField).at(0), 'setup@mail.com');
+    await tester.enterText(find.byType(TextField).at(1), issued.code);
+    await tester.enterText(find.byType(TextField).at(2), 'new-password');
+    await tester.ensureVisible(find.text('Activate account'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Activate account'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('Set up your profile'), findsOneWidget);
+    expect(find.text('Log out'), findsNothing);
+    await tester.ensureVisible(find.text('Skip for now'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Skip for now'));
+    await tester.pumpAndSettle();
+    expect(find.byTooltip('Send'), findsOneWidget);
+    AuthService.instance.signOut();
+  });
+
+  test('a Student changes the password, then resets a forgotten one', () async {
+    final auth = AuthService.instance;
+    Future<AuthFailure?> signIn(String password) async => (await auth.signIn(
+      email: 'reset@mail.com',
+      password: password,
+    )).failure;
+    final first = await AdminService.instance.issueActivationCode(
+      'reset@mail.com',
+    );
+    await auth.activateStudent(
+      email: 'reset@mail.com',
+      activationCode: first.code,
+      password: 'password-1',
+    );
+    expect(
+      await auth.changePassword(
+        currentPassword: 'wrong',
+        newPassword: 'password-2',
+      ),
+      AuthFailure.invalidCredentials,
+    );
+    expect(
+      await auth.changePassword(
+        currentPassword: 'password-1',
+        newPassword: 'password-2',
+      ),
+      isNull,
+    );
+    expect(await signIn('password-1'), AuthFailure.invalidCredentials);
+
+    final reset = await AdminService.instance.issueActivationCode(
+      'reset@mail.com',
+      reset: true,
+    );
+    final result = await auth.activateStudent(
+      email: 'reset@mail.com',
+      activationCode: reset.code,
+      password: 'password-3',
+    );
+    expect(result.isSuccess, isTrue);
+    expect(await signIn('password-3'), isNull);
+    auth.signOut();
+  });
+
+  testWidgets('A new Student can open activation from the login screen', (
+    WidgetTester tester,
+  ) async {
+    AuthService.instance.signOut();
+    await _pumpPastSplash(tester);
+
+    await tester.enterText(find.byType(TextField).at(0), 'new@mail.com');
+    final activate = find.text('New student? Activate account');
+    await tester.ensureVisible(activate);
+    await tester.pumpAndSettle();
+    await tester.tap(activate);
+    await tester.pumpAndSettle();
+    expect(find.text('Activate Student Account'), findsOneWidget);
+    expect(find.text('Activation code'), findsOneWidget);
+    expect(find.text('new@mail.com'), findsOneWidget);
   });
 
   testWidgets('Admin login opens the Knowledge Base', (
@@ -241,10 +377,26 @@ void main() {
 
     expect(find.text('Add entry'), findsOneWidget);
 
+    for (final tab in ['Unanswered', 'Logs', 'Students', 'Knowledge']) {
+      await tester.tap(find.text(tab).last);
+      await tester.pumpAndSettle();
+      expect(find.text('Log out'), findsNothing);
+      for (final page in ['Official files', 'Import students']) {
+        await _openMenu(tester);
+        await tester.tap(find.textContaining(page));
+        await tester.pumpAndSettle();
+        expect(find.widgetWithText(AppBar, page), findsOneWidget);
+        await tester.pageBack();
+        await tester.pumpAndSettle();
+      }
+    }
+
+    await _openMenu(tester);
+    expect(find.text('admin@mail.com'), findsOneWidget);
     await tester.tap(find.text('Log out'));
     await tester.pumpAndSettle();
 
-    expect(find.text('Welcome'), findsOneWidget);
+    expect(find.text('Your campus companion'), findsOneWidget);
   });
 
   testWidgets('Visitor cannot open an Admin route directly', (
@@ -254,11 +406,11 @@ void main() {
     await _pumpPastSplash(tester);
 
     Navigator.of(
-      tester.element(find.text('Welcome')),
+      tester.element(find.text('Your campus companion')),
     ).pushNamed(AppRoutes.interactionLogs);
     await tester.pumpAndSettle();
 
-    expect(find.text('Welcome'), findsOneWidget);
+    expect(find.text('Your campus companion'), findsOneWidget);
     expect(find.text('Interaction Logs'), findsNothing);
   });
 
@@ -345,7 +497,16 @@ void main() {
     expect(find.text('Edit'), findsNothing);
     expect(find.text('Delete'), findsNothing);
 
-    await tester.tap(find.text('Answer it').first);
+    final answerIt = find.descendant(
+      of: find.widgetWithText(
+        Card,
+        'Can I enroll if my Form 137 is still being processed?',
+      ),
+      matching: find.text('Answer it'),
+    );
+    await tester.ensureVisible(answerIt);
+    await tester.pumpAndSettle();
+    await tester.tap(answerIt);
     await tester.pumpAndSettle();
     expect(find.text('New entry'), findsOneWidget);
     expect(
@@ -361,7 +522,7 @@ void main() {
 
     await tester.tap(find.text('Logs').last);
     await tester.pumpAndSettle();
-    expect(find.text('What documents do I need to enroll?'), findsOneWidget);
+    expect(find.text('Enrollment requirements'), findsOneWidget);
     expect(find.textContaining('Visitor · anonymous'), findsOneWidget);
     expect(find.text('Contact:'), findsNothing);
     expect(find.text('Edit'), findsNothing);
@@ -370,16 +531,23 @@ void main() {
     await tester.tap(find.text('Students').last);
     await tester.pumpAndSettle();
     expect(find.text('provisioned@mail.com'), findsOneWidget);
-    await tester.enterText(find.byType(TextField), 'student@mail.com');
-    await tester.tap(find.text('Generate code'));
-    await tester.pumpAndSettle();
+    Future<void> add(String studentId, String email) async {
+      await tester.enterText(find.byType(TextField).at(0), studentId);
+      await tester.enterText(find.byType(TextField).at(1), email);
+      await tester.tap(find.text('Generate code'));
+      await tester.pumpAndSettle();
+    }
+
+    await add('', 'widget@mail.com');
+    expect(find.text('Enter the student ID and email.'), findsOneWidget);
+    await add('0200-1', 'student@mail.com');
+    expect(find.text('Student ID saved.'), findsOneWidget);
+    await add('0200-1', 'student@mail.com');
     expect(
-      find.text('This account is already active or is not a Student.'),
+      find.text('This student already has an active account.'),
       findsOneWidget,
     );
-    await tester.enterText(find.byType(TextField), 'widget@mail.com');
-    await tester.tap(find.text('Generate code'));
-    await tester.pumpAndSettle();
+    await add('0200-2', 'widget@mail.com');
     expect(find.text('Activation code'), findsOneWidget);
     expect(find.text('For widget@mail.com'), findsOneWidget);
     await tester.tap(find.text('Done'));

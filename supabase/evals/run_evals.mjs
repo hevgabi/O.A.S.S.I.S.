@@ -1,7 +1,8 @@
 // Runs the evaluation questions against the live chat-reply visitor endpoint.
 //   node supabase/evals/run_evals.mjs
 // Reads SUPABASE_URL and SUPABASE_ANON_KEY from env.json (git-ignored).
-// Each question is logged like a real Visitor question, and fallbacks appear
+// Each question is logged like a real Visitor question (except personal ones,
+// which are never logged), and fallbacks appear
 // in Unanswered Inquiries. Repeat runs may be served from the response cache.
 import { readFileSync } from "node:fs";
 

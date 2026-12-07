@@ -1,7 +1,13 @@
+import 'dart:typed_data';
+
+import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 
 import '../../models/knowledge_entry.dart';
+import '../../services/admin_service.dart';
+import '../../services/knowledge_base_service.dart';
 import '../../theme/app_colors.dart';
+import '../../widgets/entry_image.dart';
 
 typedef EntryDraft = ({
   String title,
@@ -10,29 +16,43 @@ typedef EntryDraft = ({
   KnowledgeCategory category,
   String? office,
   DateTime? validUntil,
+  String? imageId,
 });
 
-/// Full-screen form for adding or editing a knowledge entry. Pops with an
-/// [EntryDraft], or null when the admin leaves without saving.
+/// Full-screen form for adding or editing a knowledge entry. It stays open when
+/// [onSave] fails, so the admin keeps what they typed.
 class KnowledgeEntryEditor extends StatefulWidget {
-  const KnowledgeEntryEditor({super.key, this.entry, this.initialTitle});
+  const KnowledgeEntryEditor({
+    super.key,
+    required this.onSave,
+    this.entry,
+    this.initialTitle,
+  });
 
+  final Future<void> Function(EntryDraft draft) onSave;
   final KnowledgeEntry? entry;
 
   /// Prefills the title, e.g. from an unanswered question.
   final String? initialTitle;
 
-  static Future<EntryDraft?> open(
+  /// True once the entry is saved, false when the admin leaves without saving.
+  static Future<bool> open(
     BuildContext context, {
+    required Future<void> Function(EntryDraft draft) onSave,
     KnowledgeEntry? entry,
     String? initialTitle,
-  }) => Navigator.of(context).push<EntryDraft>(
-    MaterialPageRoute(
-      fullscreenDialog: true,
-      builder: (_) =>
-          KnowledgeEntryEditor(entry: entry, initialTitle: initialTitle),
-    ),
-  );
+  }) async =>
+      await Navigator.of(context).push<bool>(
+        MaterialPageRoute(
+          fullscreenDialog: true,
+          builder: (_) => KnowledgeEntryEditor(
+            onSave: onSave,
+            entry: entry,
+            initialTitle: initialTitle,
+          ),
+        ),
+      ) ??
+      false;
 
   @override
   State<KnowledgeEntryEditor> createState() => _KnowledgeEntryEditorState();
@@ -46,6 +66,11 @@ class _KnowledgeEntryEditorState extends State<KnowledgeEntryEditor> {
   late KnowledgeEntryStatus _status;
   late KnowledgeCategory _category;
   DateTime? _validUntil;
+  String? _imageId;
+
+  /// A newly picked photo, uploaded on Save.
+  Uint8List? _photo;
+  bool _saving = false;
   late final String _startTitle;
   late final String _startContent;
   late final KnowledgeEntryStatus _startStatus;
@@ -70,6 +95,7 @@ class _KnowledgeEntryEditorState extends State<KnowledgeEntryEditor> {
     _office = TextEditingController(text: widget.entry?.office ?? '');
     _category = widget.entry?.category ?? KnowledgeCategory.general;
     _validUntil = widget.entry?.validUntil;
+    _imageId = widget.entry?.imageId;
   }
 
   @override
@@ -86,7 +112,9 @@ class _KnowledgeEntryEditorState extends State<KnowledgeEntryEditor> {
       _status != _startStatus ||
       _office.text != (widget.entry?.office ?? '') ||
       _category != (widget.entry?.category ?? KnowledgeCategory.general) ||
-      _validUntil != widget.entry?.validUntil;
+      _validUntil != widget.entry?.validUntil ||
+      _photo != null ||
+      _imageId != widget.entry?.imageId;
 
   Future<void> _save() async {
     if (!_formKey.currentState!.validate()) return;
@@ -103,14 +131,108 @@ class _KnowledgeEntryEditorState extends State<KnowledgeEntryEditor> {
       return;
     }
     if (!mounted) return;
-    Navigator.of(context).pop<EntryDraft>((
-      title: _title.text.trim(),
-      content: _content.text.trim(),
-      status: _status,
-      category: _category,
-      office: _office.text.trim().isEmpty ? null : _office.text.trim(),
-      validUntil: _validUntil,
-    ));
+    final photo = _photo;
+    setState(() => _saving = true);
+    try {
+      if (photo != null) {
+        _imageId = await KnowledgeBaseService.instance.uploadImage(photo);
+        _photo = null;
+      }
+      await widget.onSave((
+        title: _title.text.trim(),
+        content: _content.text.trim(),
+        status: _status,
+        category: _category,
+        office: _office.text.trim().isEmpty ? null : _office.text.trim(),
+        validUntil: _validUntil,
+        imageId: _imageId,
+      ));
+      if (mounted) Navigator.of(context).pop(true);
+    } on ImageUploadException catch (error) {
+      if (mounted) _showMessage(error.message);
+    } catch (error) {
+      if (mounted) {
+        _showMessage('Could not save the entry. ${adminErrorHint(error)}');
+      }
+    } finally {
+      if (mounted) setState(() => _saving = false);
+    }
+  }
+
+  void _showMessage(String message) => ScaffoldMessenger.of(
+    context,
+  ).showSnackBar(SnackBar(content: Text(message)));
+
+  Future<void> _pickPhoto() async {
+    try {
+      final picked = await FilePicker.pickFiles(
+        type: FileType.custom,
+        allowedExtensions: ['jpg', 'jpeg', 'png', 'webp'],
+      );
+      if (picked.isEmpty) return;
+      final bytes = await picked.first.xFile.readAsBytes();
+      if (!mounted) return;
+      if (bytes.length > 20 * 1024 * 1024) {
+        _showMessage('The image is over 20 MB.');
+        return;
+      }
+      setState(() => _photo = bytes);
+    } catch (_) {
+      if (mounted) _showMessage('Could not open the image.');
+    }
+  }
+
+  List<Widget> _imageSection() {
+    final photo = _photo;
+    final hasImage = photo != null || _imageId != null;
+    return [
+      _label('Image (optional)'),
+      if (hasImage) ...[
+        Align(
+          alignment: Alignment.centerLeft,
+          child: photo != null
+              ? ConstrainedBox(
+                  constraints: const BoxConstraints(maxHeight: 280),
+                  child: Image.memory(
+                    photo,
+                    semanticLabel: 'Selected image',
+                    errorBuilder: (_, _, _) =>
+                        const Text('This image could not be opened.'),
+                  ),
+                )
+              : EntryImage(imageId: _imageId!),
+        ),
+        const SizedBox(height: 8),
+      ],
+      Wrap(
+        spacing: 8,
+        children: [
+          OutlinedButton.icon(
+            onPressed: _saving ? null : _pickPhoto,
+            icon: const Icon(Icons.image_outlined),
+            label: Text(hasImage ? 'Change image' : 'Add image'),
+          ),
+          if (hasImage)
+            TextButton(
+              onPressed: _saving
+                  ? null
+                  : () => setState(() {
+                      _photo = null;
+                      _imageId = null;
+                    }),
+              child: const Text('Remove image'),
+            ),
+        ],
+      ),
+      const SizedBox(height: 6),
+      const Text(
+        'For posters, maps and events. OASSIS shows it under the answer but '
+        'does not read it, so put the dates and details in the official '
+        'answer too.',
+        style: TextStyle(color: AppColors.inkMuted, fontSize: 13),
+      ),
+      const SizedBox(height: 22),
+    ];
   }
 
   Future<void> _pickValidUntil() async {
@@ -165,14 +287,14 @@ class _KnowledgeEntryEditorState extends State<KnowledgeEntryEditor> {
     return PopScope(
       canPop: false,
       onPopInvokedWithResult: (didPop, _) {
-        if (!didPop) _leave();
+        if (!didPop && !_saving) _leave();
       },
       child: Scaffold(
         appBar: AppBar(
           leading: IconButton(
             tooltip: 'Close',
             icon: const Icon(Icons.close),
-            onPressed: _leave,
+            onPressed: _saving ? null : _leave,
           ),
           title: Text(isNew ? 'New entry' : 'Edit entry'),
         ),
@@ -268,6 +390,7 @@ class _KnowledgeEntryEditorState extends State<KnowledgeEntryEditor> {
                 style: TextStyle(color: AppColors.inkMuted, fontSize: 13),
               ),
               const SizedBox(height: 22),
+              ..._imageSection(),
               _label('Status'),
               Wrap(
                 spacing: 8,
@@ -292,7 +415,10 @@ class _KnowledgeEntryEditorState extends State<KnowledgeEntryEditor> {
         bottomNavigationBar: SafeArea(
           child: Padding(
             padding: const EdgeInsets.fromLTRB(20, 8, 20, 12),
-            child: ElevatedButton(onPressed: _save, child: const Text('Save')),
+            child: ElevatedButton(
+              onPressed: _saving ? null : _save,
+              child: Text(_saving ? 'Saving…' : 'Save'),
+            ),
           ),
         ),
       ),
@@ -321,7 +447,7 @@ class _ExampleTip extends StatelessWidget {
   Widget build(BuildContext context) => Container(
     decoration: BoxDecoration(
       color: AppColors.sandSoft,
-      borderRadius: BorderRadius.circular(12),
+      borderRadius: BorderRadius.circular(18),
     ),
     child: const ExpansionTile(
       shape: Border(),
