@@ -9,10 +9,10 @@ indexes, extra checks) is additive and listed under "Decisions".
 
 ```
 supabase/
-  migrations/      22 ordered SQL files (apply in filename order)
+  migrations/      24 ordered SQL files (apply in filename order)
   rollback/        rollback_all.sql (reverse order, dev only)
   seed.sql         development data for every role
-  tests/           access_checks.sql (241 PASS/FAIL checks, self-cleaning)
+  tests/           access_checks.sql (270 PASS/FAIL checks, self-cleaning)
   all_in_one_dev_setup.sql   generated: rollback + migrations + seed
 docs/backend_service_contracts.md   what other members call
 env.example.json                    variable names only (no secrets)
@@ -44,6 +44,8 @@ env.example.json                    variable names only (no secrets)
 | 20 | `..._student_import.sql` | `profiles.student_id` (unique, Students only); `admin_check_students` previews a list and `admin_import_students` adds it and issues codes, 50 at a time; `admin_list_students` takes a search and a limit |
 | 21 | `..._context_logs.sql` | Deleting a message also hides the OASSIS reply. `chat_sessions` holds context logs (title, summary, keywords) and `interaction_logs` gets `session_id`, `answer_text` and `answered`. `build-logs` writes them through `claim_quiet_conversation` and `save_context_logs`; Admins use `admin_search_logs` and `admin_get_log_items`. Removes the one-hour procedure |
 | 22 | `..._memory_and_topics.sql` | `student_memories` (what OASSIS remembers; read only by that Student and the server, up to 20, deleted with the message it came from) and `student_details.memory_on`. `topic_suggestions` groups unanswered questions that one entry could answer. It holds no answer: an Admin writes the entry, then `admin_resolve_topic` closes the topic |
+| 23 | `..._exam_section.sql` | `student_details.exam_section` (optional, read only by that Student and the server); `save_my_details` takes it as an optional third argument |
+| 24 | `..._announcements.sql` | `announcements` (Admins only); `get_active_announcements` for everyone; `admin_end_announcement` |
 
 ## Environment variable names (values never go in Git)
 
@@ -141,6 +143,12 @@ Student, Admin, Visitor, disabled and provisioned accounts.
   inside a rolled-back transaction and pass. Checking 10,000 rows took 0.3 s
   and importing 50 took 1 s. The full 194-check suite has not been rerun on a
   clean database.
+* **Migrations 23 and 24 (2026-12-09):** the full suite, 270/270, passes on a clean local
+  in-memory Postgres (setup run twice, rollback included). Posting, the banner in Visitor
+  and Student chat, and End now were tried in a browser against a local mock that runs this
+  SQL. Neither migration is applied to Oassis-1 yet.
+  On some runs `memory: only the 20 newest are kept` (migration 22) fails with 19 rows:
+  the in-memory clock has only millisecond steps, so saved times tie. Run it again.
 * **Migration 22 (2026-12-08):** the full suite, 241/241, passes on a clean local
   in-memory Postgres (setup run twice, rollback included). It was also applied on
   top of migration 21 with older data. Applied to the live project (Oassis-1) the same
@@ -206,6 +214,6 @@ Student, Admin, Visitor, disabled and provisioned accounts.
 | 10 | Seed data for each role | Done |
 | 11 | Least-privilege rules | Done (RLS + column grants) |
 | 12 | Service contracts | Done (`docs/backend_service_contracts.md`) |
-| 13 | Test queries | Done (241 checks) |
+| 13 | Test queries | Done (270 checks) |
 | 14 | Backend README | Done (this file) |
 | 15 | Clean-DB run with results | Verified on emulated Postgres; **run on the real dev project and report** |

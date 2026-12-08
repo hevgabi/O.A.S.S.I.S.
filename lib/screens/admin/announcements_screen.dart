@@ -1,114 +1,42 @@
 import 'package:flutter/material.dart';
 
+import '../../models/announcement.dart';
+import '../../services/admin_service.dart';
+import '../../services/announcement_service.dart';
 import '../../theme/app_colors.dart';
 
-enum AdminAnnouncementStatus { scheduled, active, ended }
-
-/// UI-level announcement data. Naval's backend field names are intentionally
-/// kept outside this screen until the shared service contract is confirmed.
-class AdminAnnouncement {
-  const AdminAnnouncement({
-    required this.title,
-    required this.message,
-    required this.startsAt,
-    required this.endsAt,
-  });
-
-  final String title;
-  final String message;
-  final DateTime startsAt;
-  final DateTime endsAt;
-
-  AdminAnnouncement copyWith({DateTime? endsAt}) => AdminAnnouncement(
-    title: title,
-    message: message,
-    startsAt: startsAt,
-    endsAt: endsAt ?? this.endsAt,
-  );
-
-  AdminAnnouncementStatus statusAt(DateTime now) {
-    if (now.isBefore(startsAt)) return AdminAnnouncementStatus.scheduled;
-    if (now.isBefore(endsAt)) return AdminAnnouncementStatus.active;
-    return AdminAnnouncementStatus.ended;
-  }
-}
-
-typedef LoadAdminAnnouncements = Future<List<AdminAnnouncement>> Function();
-typedef SaveAdminAnnouncement =
-    Future<void> Function(
-      AdminAnnouncement? existing,
-      AdminAnnouncement updated,
-    );
-typedef EndAdminAnnouncement =
-    Future<void> Function(AdminAnnouncement announcement, DateTime endedAt);
-
-/// Admin announcement UI. Until Naval's API is ready, the default version is
-/// an in-memory preview and clearly says that changes are temporary.
+/// Admin list of announcements: post, edit, end now, and delete.
 class AnnouncementsScreen extends StatefulWidget {
-  const AnnouncementsScreen({
-    super.key,
-    this.loadAnnouncements,
-    this.saveAnnouncement,
-    this.endAnnouncement,
-  });
-
-  final LoadAdminAnnouncements? loadAnnouncements;
-  final SaveAdminAnnouncement? saveAnnouncement;
-  final EndAdminAnnouncement? endAnnouncement;
+  const AnnouncementsScreen({super.key});
 
   @override
   State<AnnouncementsScreen> createState() => _AnnouncementsScreenState();
 }
 
 class _AnnouncementsScreenState extends State<AnnouncementsScreen> {
-  final List<AdminAnnouncement> _previewItems = [];
-  late Future<List<AdminAnnouncement>> _announcements;
+  final _service = AnnouncementService.instance;
+  late Future<List<Announcement>> _announcements = _service.getAll();
 
-  bool get _isPreview =>
-      widget.loadAnnouncements == null ||
-      widget.saveAnnouncement == null ||
-      widget.endAnnouncement == null;
-
-  @override
-  void initState() {
-    super.initState();
-    _load();
+  void _reload() {
+    if (!mounted) return;
+    setState(() {
+      _announcements = _service.getAll();
+    });
   }
 
-  void _load() {
-    _announcements =
-        widget.loadAnnouncements?.call() ??
-        Future<List<AdminAnnouncement>>.value(List.of(_previewItems));
-  }
-
-  Future<void> _save(
-    AdminAnnouncement? existing,
-    AdminAnnouncement updated,
-  ) async {
-    await widget.saveAnnouncement?.call(existing, updated);
-    if (widget.loadAnnouncements == null) {
-      setState(() {
-        if (existing == null) {
-          _previewItems.add(updated);
-        } else {
-          final index = _previewItems.indexOf(existing);
-          if (index >= 0) _previewItems[index] = updated;
-        }
-        _load();
-      });
-    } else {
-      setState(_load);
-    }
-  }
-
-  Future<void> _end(AdminAnnouncement item) async {
+  /// Asks first, then runs [action] and reloads the list.
+  Future<void> _confirm({
+    required String title,
+    required String message,
+    required String button,
+    required String failure,
+    required Future<void> Function() action,
+  }) async {
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (dialogContext) => AlertDialog(
-        title: const Text('End this announcement now?'),
-        content: Text(
-          '“${item.title}” will stop appearing to Students and Visitors.',
-        ),
+        title: Text(title),
+        content: Text(message),
         actions: [
           TextButton(
             onPressed: () => Navigator.pop(dialogContext, false),
@@ -116,44 +44,46 @@ class _AnnouncementsScreenState extends State<AnnouncementsScreen> {
           ),
           FilledButton(
             onPressed: () => Navigator.pop(dialogContext, true),
-            child: const Text('End now'),
+            child: Text(button),
           ),
         ],
       ),
     );
-    if (confirmed != true || !mounted) return;
-
-    final now = DateTime.now();
+    if (confirmed != true) return;
     try {
-      await widget.endAnnouncement?.call(item, now);
-      if (widget.loadAnnouncements == null) {
-        setState(() {
-          final index = _previewItems.indexOf(item);
-          if (index >= 0) _previewItems[index] = item.copyWith(endsAt: now);
-          _load();
-        });
-      } else {
-        setState(_load);
-      }
-    } catch (_) {
+      await action();
+    } catch (error) {
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text('Could not end the announcement. Try again.'),
-        ),
+        SnackBar(content: Text('$failure ${adminErrorHint(error)}')),
       );
     }
+    _reload();
   }
 
-  Future<void> _openEditor({AdminAnnouncement? announcement}) async {
-    await Navigator.of(context).push<void>(
-      MaterialPageRoute<void>(
-        builder: (_) => _AnnouncementEditorScreen(
-          announcement: announcement,
-          onSave: (updated) => _save(announcement, updated),
-        ),
+  Future<void> _end(Announcement item) => _confirm(
+    title: 'End this announcement now?',
+    message: '“${item.title}” will stop appearing to Students and Visitors.',
+    button: 'End now',
+    failure: 'Could not end the announcement.',
+    action: () => _service.endNow(item),
+  );
+
+  Future<void> _delete(Announcement item) => _confirm(
+    title: 'Delete this announcement?',
+    message: '“${item.title}” will be removed for good.',
+    button: 'Delete',
+    failure: 'Could not delete the announcement.',
+    action: () => _service.delete(item.id),
+  );
+
+  Future<void> _openEditor({Announcement? announcement}) async {
+    final saved = await Navigator.of(context).push<bool>(
+      MaterialPageRoute<bool>(
+        builder: (_) => _AnnouncementEditorScreen(announcement: announcement),
       ),
     );
+    if (saved == true) _reload();
   }
 
   @override
@@ -164,7 +94,7 @@ class _AnnouncementsScreenState extends State<AnnouncementsScreen> {
       icon: const Icon(Icons.add),
       label: const Text('Add announcement'),
     ),
-    body: FutureBuilder<List<AdminAnnouncement>>(
+    body: FutureBuilder<List<Announcement>>(
       future: _announcements,
       builder: (context, snapshot) => ListView(
         padding: const EdgeInsets.fromLTRB(20, 12, 20, 96),
@@ -173,10 +103,6 @@ class _AnnouncementsScreenState extends State<AnnouncementsScreen> {
             'Share timely campus information with Students and Visitors.',
             style: TextStyle(color: AppColors.inkMuted),
           ),
-          if (_isPreview) ...[
-            const SizedBox(height: 12),
-            const _PreviewNotice(),
-          ],
           const SizedBox(height: 16),
           if (snapshot.connectionState == ConnectionState.waiting &&
               !snapshot.hasData)
@@ -188,7 +114,7 @@ class _AnnouncementsScreenState extends State<AnnouncementsScreen> {
             _AnnouncementsState(
               message: 'Could not load announcements.',
               action: TextButton.icon(
-                onPressed: () => setState(_load),
+                onPressed: _reload,
                 icon: const Icon(Icons.refresh),
                 label: const Text('Retry'),
               ),
@@ -202,13 +128,14 @@ class _AnnouncementsScreenState extends State<AnnouncementsScreen> {
     ),
   );
 
-  Widget _announcementCard(AdminAnnouncement item) {
-    final status = item.statusAt(DateTime.now());
-    final (label, tint) = switch (status) {
-      AdminAnnouncementStatus.scheduled => ('Scheduled', AppColors.sandSoft),
-      AdminAnnouncementStatus.active => ('Active', AppColors.waterTint),
-      AdminAnnouncementStatus.ended => ('Ended', AppColors.neutralTint),
-    };
+  Widget _announcementCard(Announcement item) {
+    final now = DateTime.now();
+    final isActive = item.isActiveAt(now);
+    final (label, tint) = isActive
+        ? ('Active', AppColors.waterTint)
+        : now.isBefore(item.startsAt)
+        ? ('Scheduled', AppColors.sandSoft)
+        : ('Ended', AppColors.neutralTint);
     return Card(
       margin: const EdgeInsets.only(bottom: 12),
       elevation: 0,
@@ -258,11 +185,17 @@ class _AnnouncementsScreenState extends State<AnnouncementsScreen> {
                   icon: const Icon(Icons.edit_outlined, size: 17),
                   label: const Text('Edit'),
                 ),
-                if (status != AdminAnnouncementStatus.ended)
+                if (isActive)
                   TextButton.icon(
                     onPressed: () => _end(item),
                     icon: const Icon(Icons.stop_circle_outlined, size: 17),
                     label: const Text('End now'),
+                  )
+                else
+                  TextButton.icon(
+                    onPressed: () => _delete(item),
+                    icon: const Icon(Icons.delete_outline, size: 17),
+                    label: const Text('Delete'),
                   ),
               ],
             ),
@@ -274,10 +207,9 @@ class _AnnouncementsScreenState extends State<AnnouncementsScreen> {
 }
 
 class _AnnouncementEditorScreen extends StatefulWidget {
-  const _AnnouncementEditorScreen({required this.onSave, this.announcement});
+  const _AnnouncementEditorScreen({this.announcement});
 
-  final AdminAnnouncement? announcement;
-  final Future<void> Function(AdminAnnouncement updated) onSave;
+  final Announcement? announcement;
 
   @override
   State<_AnnouncementEditorScreen> createState() =>
@@ -365,22 +297,22 @@ class _AnnouncementEditorScreenState extends State<_AnnouncementEditorScreen> {
       return;
     }
 
-    final updated = AdminAnnouncement(
-      title: _title.text.trim(),
-      message: _message.text.trim(),
-      startsAt: _startsAt,
-      endsAt: _endsAt,
-    );
     try {
-      await widget.onSave(updated);
-      if (mounted) Navigator.of(context).pop();
-    } catch (_) {
+      await AnnouncementService.instance.save(
+        id: widget.announcement?.id,
+        title: _title.text.trim(),
+        message: _message.text.trim(),
+        startsAt: _startsAt,
+        endsAt: _endsAt,
+      );
+      if (mounted) Navigator.of(context).pop(true);
+    } catch (error) {
       if (!mounted) return;
       setState(() => _saving = false);
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
+        SnackBar(
           content: Text(
-            'Could not save. Your text is still here; please try again.',
+            'Could not save. Your text is still here. ${adminErrorHint(error)}',
           ),
         ),
       );
@@ -406,6 +338,7 @@ class _AnnouncementEditorScreenState extends State<_AnnouncementEditorScreen> {
         children: [
           TextFormField(
             controller: _title,
+            maxLength: AnnouncementService.maxTitle,
             enabled: !_saving,
             textCapitalization: TextCapitalization.sentences,
             decoration: const InputDecoration(
@@ -418,6 +351,7 @@ class _AnnouncementEditorScreenState extends State<_AnnouncementEditorScreen> {
           const SizedBox(height: 14),
           TextFormField(
             controller: _message,
+            maxLength: AnnouncementService.maxMessage,
             enabled: !_saving,
             minLines: 4,
             maxLines: 8,
@@ -509,31 +443,6 @@ class _DateTimeRow extends StatelessWidget {
     subtitle: Text(value),
     trailing: const Icon(Icons.edit_calendar_outlined),
     onTap: onTap,
-  );
-}
-
-class _PreviewNotice extends StatelessWidget {
-  const _PreviewNotice();
-
-  @override
-  Widget build(BuildContext context) => Container(
-    padding: const EdgeInsets.all(12),
-    decoration: BoxDecoration(
-      color: AppColors.neutralTint,
-      borderRadius: BorderRadius.circular(14),
-    ),
-    child: const Row(
-      children: [
-        Icon(Icons.info_outline, size: 18, color: AppColors.earthDeep),
-        SizedBox(width: 8),
-        Expanded(
-          child: Text(
-            'Admin UI preview. Without Naval’s backend contract, changes stay temporary on this screen.',
-            style: TextStyle(color: AppColors.inkMuted, fontSize: 12),
-          ),
-        ),
-      ],
-    ),
   );
 }
 

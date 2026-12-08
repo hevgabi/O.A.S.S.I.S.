@@ -11,6 +11,7 @@ import '../services/auth_service.dart';
 import '../services/chat_service.dart';
 import '../services/fox_setting.dart';
 import '../services/profile_service.dart';
+import '../widgets/announcement_banner.dart';
 import '../widgets/app_menu.dart';
 import '../widgets/chat_header.dart';
 import '../widgets/chat_message_bubble.dart';
@@ -425,6 +426,7 @@ class _StudentChatScreenState extends State<StudentChatScreen> {
             leading: const DrawerButton(),
             subtitle: _nickname ?? 'Student',
           ),
+          const AnnouncementBanner(),
           Expanded(
             child: Align(
               alignment: Alignment.topCenter,

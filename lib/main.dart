@@ -10,6 +10,7 @@ import 'screens/splash_screen.dart';
 import 'screens/student_chat_screen.dart';
 import 'screens/visitor_chat_screen.dart';
 import 'services/admin_service.dart';
+import 'services/announcement_service.dart';
 import 'services/auth_service.dart';
 import 'services/chat_service.dart';
 import 'services/fox_setting.dart';
@@ -40,6 +41,7 @@ Future<void> main() async {
     KnowledgeBaseService.instance.configure(Supabase.instance.client);
     VisitorReplyService.instance.configure(Supabase.instance.client);
     AdminService.instance.configure(Supabase.instance.client);
+    AnnouncementService.instance.configure(Supabase.instance.client);
     ProfileService.instance.configure(Supabase.instance.client);
     await restoreSession();
   }

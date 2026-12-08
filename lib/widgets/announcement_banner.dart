@@ -1,7 +1,9 @@
 import 'package:flutter/material.dart';
 
 import '../models/announcement.dart';
+import '../services/announcement_service.dart';
 import '../theme/app_colors.dart';
+import '../theme/ui_constants.dart';
 
 /// Banner for the Visitor and Student chats. Put it between the header and
 /// the messages. It shows the newest active announcement, opens the full text
@@ -9,10 +11,10 @@ import '../theme/app_colors.dart';
 ///
 /// If [load] fails, nothing is shown and the chat keeps working.
 class AnnouncementBanner extends StatefulWidget {
-  const AnnouncementBanner({super.key, required this.load, this.now});
+  const AnnouncementBanner({super.key, this.load, this.now});
 
-  /// Returns every announcement. The banner picks the active ones.
-  final Future<List<Announcement>> Function() load;
+  /// Replaces the service in tests. The banner shows only the active ones.
+  final Future<List<Announcement>> Function()? load;
 
   /// Replaces the clock in tests.
   final DateTime Function()? now;
@@ -27,7 +29,7 @@ class _AnnouncementBannerState extends State<AnnouncementBanner> {
 
   Future<List<Announcement>> _safeLoad() async {
     try {
-      return await widget.load();
+      return await (widget.load ?? AnnouncementService.instance.getActive)();
     } catch (_) {
       return const <Announcement>[];
     }
@@ -49,11 +51,10 @@ class _AnnouncementBannerState extends State<AnnouncementBanner> {
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      if (announcement.title case final title?)
-                        Text(
-                          title,
-                          style: const TextStyle(fontWeight: FontWeight.w700),
-                        ),
+                      Text(
+                        announcement.title,
+                        style: const TextStyle(fontWeight: FontWeight.w700),
+                      ),
                       Text(announcement.message),
                     ],
                   ),
@@ -89,7 +90,14 @@ class _AnnouncementBannerState extends State<AnnouncementBanner> {
             if (!_closed.contains(announcement.id)) announcement,
         ];
         if (shown.isEmpty) return const SizedBox.shrink();
-        return _card(shown);
+        return Center(
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(
+              maxWidth: UiConstants.maxChatWidth,
+            ),
+            child: _card(shown),
+          ),
+        );
       },
     );
   }
@@ -116,17 +124,16 @@ class _AnnouncementBannerState extends State<AnnouncementBanner> {
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      if (first.title case final title?)
-                        Text(
-                          title,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: const TextStyle(
-                            fontSize: 14,
-                            fontWeight: FontWeight.w700,
-                            color: AppColors.waterDeep,
-                          ),
+                      Text(
+                        first.title,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(
+                          fontSize: 14,
+                          fontWeight: FontWeight.w700,
+                          color: AppColors.waterDeep,
                         ),
+                      ),
                       Text(
                         first.message,
                         maxLines: 2,

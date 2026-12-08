@@ -6,6 +6,14 @@
 -- Earlier prototype trigger on auth.users (safe if it does not exist)
 drop trigger if exists on_auth_user_created on auth.users;
 
+-- Migration 24 (announcements)
+drop function if exists public.admin_end_announcement(uuid);
+drop function if exists public.get_active_announcements();
+drop table if exists public.announcements cascade;
+
+-- Migration 23 (exam section; the column goes with its table)
+drop function if exists public.save_my_details(text, text, text);
+
 -- Migration 22 (student memory and suggested topics; columns go with their tables)
 drop function if exists public.admin_resolve_topic(uuid, uuid);
 drop function if exists public.admin_get_topic_suggestions();
