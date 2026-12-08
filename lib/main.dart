@@ -41,11 +41,20 @@ Future<void> main() async {
     VisitorReplyService.instance.configure(Supabase.instance.client);
     AdminService.instance.configure(Supabase.instance.client);
     ProfileService.instance.configure(Supabase.instance.client);
+    await restoreSession();
   }
 
   await FoxSetting.load();
   runApp(const MyApp());
 }
+
+/// Must finish before the first route is chosen: a web reload opens the route in
+/// the address directly and skips the splash. A slow connection does not block
+/// the app for more than 5 seconds.
+Future<void> restoreSession() => AuthService.instance.refreshSession().timeout(
+  const Duration(seconds: 5),
+  onTimeout: () => false,
+);
 
 class MyApp extends StatelessWidget {
   const MyApp({super.key});
@@ -58,7 +67,23 @@ class MyApp extends StatelessWidget {
       theme: AppTheme.light,
       initialRoute: AppRoutes.splash,
       onGenerateRoute: _onGenerateRoute,
+      onGenerateInitialRoutes: _onGenerateInitialRoutes,
     );
+  }
+
+  /// The default puts sign-in under every route, even for a signed-in user. Only
+  /// the signed-out screens need it there for their Back button. Profile has no
+  /// chat to go back to after a reload, so the chat opens instead.
+  List<Route<dynamic>> _onGenerateInitialRoutes(String route) {
+    final names = switch (route) {
+      AppRoutes.profile => [AppRoutes.studentChat],
+      AppRoutes.activateAccount ||
+      AppRoutes.visitorChat => [AppRoutes.entry, route],
+      _ => [route],
+    };
+    return [
+      for (final name in names) _onGenerateRoute(RouteSettings(name: name)),
+    ];
   }
 
   Route<dynamic> _onGenerateRoute(RouteSettings settings) {

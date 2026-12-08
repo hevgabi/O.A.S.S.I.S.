@@ -14,11 +14,13 @@
 // Secrets: GEMINI_API_KEY (required), GEMINI_MODEL (optional).
 import { createClient } from "npm:@supabase/supabase-js@2";
 import {
+  type AboutUser,
   adminCopy,
   buildPrompt,
   cachedMood,
   cleanHistory,
   CRISIS_REPLY,
+  entriesForSection,
   ERROR_REPLY,
   guessLanguage,
   isCrisis,
@@ -38,7 +40,6 @@ import {
   SLOW_DOWN_REPLY,
   SECTION_REQUIRED_REPLY,
   SECTION_SCHEDULE_NOT_FOUND_REPLY,
-  type StudentProfile,
   SYSTEM_PROMPT,
   type Turn,
 } from "./reply.ts";
@@ -172,22 +173,18 @@ async function retrieve(question: string, history: Turn[]) {
   return data as KnowledgeEntry[];
 }
 
-function sectionKey(value: string) {
-  return value.toLowerCase().replace(/[^a-z0-9]/g, "");
-}
-
-/** The section is matched locally and never sent to Gemini. */
+/**
+ * The section is matched here, not by Gemini. Searching only its program also
+ * finds "BSIT-2A" for a Student who saved "BSIT 2A".
+ * ponytail: reads the 100 newest entries that name the program.
+ */
 async function retrieveExamSchedule(section: string): Promise<KnowledgeEntry[]> {
   const { data, error } = await admin.rpc("get_published_knowledge", {
-    p_search: section,
+    p_search: section.match(/\p{L}{2,}/u)?.[0] ?? section,
     p_limit: 100,
   });
   if (error) throw error;
-  const key = sectionKey(section);
-  return (data as KnowledgeEntry[]).filter((entry) =>
-    entry.category === "schedules" &&
-    sectionKey(`${entry.title}\n${entry.content}`).includes(key)
-  );
+  return entriesForSection(data as KnowledgeEntry[], section);
 }
 
 /** Lowercase, single spaces, no trailing punctuation. */
@@ -210,68 +207,43 @@ function crisisReply(question: string): Generated {
   };
 }
 
+/** `section` is null when a Student has not saved one, and absent for a Visitor. */
 async function generate(
   question: string,
   history: Turn[] = [],
-  about: StudentProfile | null = null,
+  about: AboutUser | null = null,
   memories: Memory[] | null = null,
+  section?: string | null,
 ): Promise<Generated> {
   const personal = about !== null || (memories?.length ?? 0) > 0;
   // Answered without the model, so it works when Gemini is down.
   if (isCrisis(question)) return crisisReply(question);
 
-  // Exam schedules are section-specific. They bypass the shared response
-  // cache, so two Students cannot receive each other's schedule.
-  if (isExamScheduleQuestion(question)) {
+  // A Visitor has no section, so their exam questions are answered as usual.
+  let schedule: KnowledgeEntry[] | null = null;
+  if (section !== undefined && isExamScheduleQuestion(question)) {
     const language = guessLanguage(question);
-    const section = about?.exam_section?.trim();
-    if (!section) {
+    schedule = section ? await retrieveExamSchedule(section) : [];
+    if (schedule.length === 0) {
       return {
-        answered: true,
-        answer: SECTION_REQUIRED_REPLY[language],
-        sources: [], sourceIds: [], kind: "clarify", mood: "neutral",
-        remember: [], method: "llm", retrievedIds: [],
+        answered: !section,
+        answer: section
+          ? SECTION_SCHEDULE_NOT_FOUND_REPLY[language]
+          : SECTION_REQUIRED_REPLY[language],
+        sources: [],
+        sourceIds: [],
+        kind: section ? "campus" : "clarify",
+        mood: section ? "concerned" : "neutral",
+        remember: [],
+        method: "llm",
+        retrievedIds: [],
       };
     }
-    const entries = await retrieveExamSchedule(section);
-    if (entries.length === 0) {
-      return {
-        answered: false,
-        answer: SECTION_SCHEDULE_NOT_FOUND_REPLY[language],
-        sources: [], sourceIds: [], kind: "campus", mood: "concerned",
-        remember: [], method: "llm", retrievedIds: [],
-      };
-    }
-    const body = await gemini(`${model}:generateContent`, {
-      systemInstruction: { parts: [{ text: SYSTEM_PROMPT }] },
-      contents: [{
-        role: "user",
-        parts: [{ text: buildPrompt(question, entries, history, about, memories) }],
-      }],
-      generationConfig: {
-        responseMimeType: "application/json",
-        responseSchema: REPLY_SCHEMA,
-        temperature: 0.2,
-      },
-    });
-    const text = (body.candidates?.[0]?.content?.parts ?? [])
-      .map((part: { text?: string }) => part.text ?? "").join("");
-    const reply = parseReply(text, entries, question);
-    return {
-      ...reply,
-      mood: parseMood(text, reply),
-      remember: parseMemories(text, reply.kind, memories),
-      sources: entries.filter((e) => reply.sourceIds.includes(e.entry_id))
-        .map((e) => e.title),
-      method: "llm",
-      retrievedIds: entries.map((e) => e.entry_id),
-      inputTokens: body.usageMetadata?.promptTokenCount,
-      outputTokens: body.usageMetadata?.candidatesTokenCount,
-    };
   }
 
   // Only first questions are cached: a follow-up depends on the conversation.
-  const key = history.length === 0 ? questionKey(question) : null;
+  // An exam schedule depends on the section, so it is not cached either.
+  const key = history.length === 0 && !schedule ? questionKey(question) : null;
   let version: string | null = null;
   if (key) {
     const { data: v } = await admin.rpc("knowledge_version");
@@ -306,7 +278,7 @@ async function generate(
     }
   }
 
-  const entries = await retrieve(question, history);
+  const entries = schedule ?? await retrieve(question, history);
   const body = await gemini(`${model}:generateContent`, {
     systemInstruction: { parts: [{ text: SYSTEM_PROMPT }] },
     contents: [{
@@ -445,8 +417,15 @@ async function answerStudent(
   earlierIds: string[],
   about: AboutUser | null,
   memories: Memory[] | null,
+  section: string | null | undefined,
 ) {
-  const reply = await generate(message.content, history, about, memories);
+  const reply = await generate(
+    message.content,
+    history,
+    about,
+    memories,
+    section,
+  );
   if (reply.remember.length > 0) {
     background(
       admin.rpc("save_student_memories", {
@@ -544,8 +523,10 @@ async function studentReply(req: Request, messageId: string) {
         history,
         earlier.filter((m) => m.sender_type === "student")
           .map((m) => m.message_id),
-        about?.nickname || about?.about_me || about?.exam_section ? about : null,
+        about?.nickname || about?.about_me ? about : null,
         memories,
+        // Unknown, not empty, when the details cannot be read.
+        aboutError ? undefined : about?.exam_section ?? null,
       );
       content = reply.answer;
       mood = reply.mood;

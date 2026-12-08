@@ -7,6 +7,7 @@ import {
   cachedMood,
   cleanHistory,
   CRISIS_REPLY,
+  entriesForSection,
   FALLBACK_REPLY,
   guessLanguage,
   isCrisis,
@@ -15,7 +16,6 @@ import {
   parseMemories,
   parseMood,
   parseReply,
-  SECTION_REQUIRED_REPLY,
 } from "./reply.ts";
 
 const entries = [
@@ -102,19 +102,58 @@ test("the profile of a Student is put in the prompt as data", () => {
   assert.match(buildPrompt("hi", entries), /nickname: \(not given\)/);
 });
 
-test("exam schedule questions need a section, but the section stays off the prompt", () => {
-  assert.ok(isExamScheduleQuestion("Kailan exam ko?"));
-  assert.ok(isExamScheduleQuestion("What is my midterm schedule?"));
-  assert.ok(!isExamScheduleQuestion("How do I prepare for an exam?"));
+test("exam schedule questions are told apart from other questions", () => {
+  for (
+    const q of [
+      "Kailan exam ko?",
+      "Anong oras exam ko",
+      "Schedule ng exam ko",
+      "What is my midterm schedule?",
+      "What time is my exam?",
+      "When\u2019s the final exam?",
+      "May exam ba bukas?",
+      "Do we have an exam tomorrow?",
+    ]
+  ) assert.ok(isExamScheduleQuestion(q), q);
+  for (
+    const q of [
+      "When is the final day of enrollment?",
+      "Kailan ang assessment ng fees?",
+      "How do I prepare for an exam?",
+      "Help me make a study schedule for my exams",
+      "Kailan ako dapat mag-aral para sa exam?",
+      "When is the deadline of the exam permit?",
+      "I get nervous when I have an exam",
+      "May exam ako bukas, kinakabahan ako",
+    ]
+  ) assert.ok(!isExamScheduleQuestion(q), q);
+});
 
-  const privateProfile = {
-    nickname: "Jo",
-    about_me: null,
-    exam_section: "BSIT 2A",
-  };
-  const prompt = buildPrompt("Kailan exam ko?", entries, [], privateProfile);
-  assert.doesNotMatch(prompt, /BSIT 2A/);
-  assert.match(SECTION_REQUIRED_REPLY.fil, /section/i);
+test("a Student gets only the schedule of their own section", () => {
+  const entry = (entry_id: string, title: string, content: string) => ({
+    entry_id,
+    title,
+    content,
+    category: "schedules",
+  });
+  const all = [
+    entry("own", "Midterm exams - BSIT-2A", "Monday, 7:00 AM: Math"),
+    entry("other", "Midterm exams - BSIT 2B", "Monday, 9:00 AM: Math"),
+    entry("mixed", "Finals", "BSIT 2A: Tuesday\nBSIT 2B: Friday\nBSIT 2AB: Sunday"),
+    { ...entry("news", "BSIT 2A wins", "Congrats"), category: "events" },
+  ];
+  const found = entriesForSection(all, "bsit 2a");
+  assert.deepEqual(found.map((e) => e.entry_id), ["own", "mixed"]);
+  assert.equal(found[1].content, "BSIT 2A: Tuesday");
+
+  const first = [
+    entry("11", "Exams BSIT 11", "x"),
+    entry("1-A", "Exams BSIT 1-A", "x"),
+    entry("1", "Exams BSIT 1", "x"),
+  ];
+  assert.deepEqual(entriesForSection(first, "BSIT 1"), [first[2]]);
+  assert.deepEqual(entriesForSection(all, "2A"), []);
+  assert.deepEqual(entriesForSection(all, "BSIT"), []);
 });
 
 test("history is cleaned, capped and put in the prompt", () => {

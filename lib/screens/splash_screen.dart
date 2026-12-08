@@ -41,22 +41,18 @@ class _SplashScreenState extends State<SplashScreen>
       if (mounted) setState(() => _foxMood = FoxMood.wave);
     });
 
-    _openInitialScreen();
-  }
+    Future.delayed(const Duration(milliseconds: 4000), () {
+      if (!mounted) return;
 
-  /// Supabase restores its session from local storage on app start. Check it
-  /// before choosing the first screen, so a reload does not send a signed-in
-  /// Student back to the login page.
-  Future<void> _openInitialScreen() async {
-    await Future<void>.delayed(const Duration(milliseconds: 4000));
-    final restored = await AuthService.instance.refreshSession();
-    if (!mounted) return;
-    final route = restored
-        ? AuthService.instance.isAdmin
-              ? AppRoutes.knowledgeBase
-              : AppRoutes.studentChat
-        : AppRoutes.entry;
-    Navigator.of(context).pushReplacementNamed(route);
+      final auth = AuthService.instance;
+      Navigator.of(context).pushReplacementNamed(
+        auth.isAdmin
+            ? AppRoutes.knowledgeBase
+            : auth.isStudent
+            ? AppRoutes.studentChat
+            : AppRoutes.entry,
+      );
+    });
   }
 
   @override

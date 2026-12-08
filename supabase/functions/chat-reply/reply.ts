@@ -232,15 +232,58 @@ export type Turn = { role: "user" | "oassis"; content: string };
 /** What a Student saved in their profile. Never sent for a Visitor. */
 export type AboutUser = { nickname: string | null; about_me: string | null };
 
-/** Private section used only by the server to select official schedules. */
-export type StudentProfile = AboutUser & { exam_section: string | null };
-
-const EXAM_SCHEDULE_QUESTION =
-  /\b(?:exam|exams|midterm|midterms|finals?|prelim|prelims|assessment)\b.*\b(?:when|date|schedule|kailan|kelan|oras|time)\b|\b(?:when|kailan|kelan)\b.*\b(?:exam|exams|midterm|midterms|finals?|prelim|prelims|assessment)\b/i;
+const EXAM =
+  "(?:exams?|examinations?|midterms?|pre-?lims?|pre-?finals?|finals)";
+const ASKS_WHEN =
+  "(?:when(?:'s| is| are| will| do| does)|what (?:time|day|date)|dates?|" +
+  "sched(?:ule)?s?|kailan|kelan|ano(?:ng| ang) (?:oras|araw|petsa))";
+const EXAM_SCHEDULE_QUESTION = new RegExp(
+  `\\b${EXAM}\\b.*\\b${ASKS_WHEN}\\b|\\b${ASKS_WHEN}\\b.*\\b${EXAM}\\b|` +
+    `\\b(?:may|meron)(?: ba)?(?: \\w+)? ${EXAM}\\b.*\\?|` +
+    `\\bdo (?:i|we) have (?:an? |any )?${EXAM}\\b`,
+);
+// About exams, but not about the schedule of a section.
+const NOT_EXAM_SCHEDULE = /\b(?:study|studying|review\w*|permits?|entrance)\b|aral\b/;
 
 /** Questions that need the Student's saved section to select a schedule. */
 export function isExamScheduleQuestion(question: string): boolean {
-  return EXAM_SCHEDULE_QUESTION.test(question);
+  const text = question.toLowerCase().replace(/[‘’]/g, "'")
+    .replace(/\s+/g, " ");
+  return EXAM_SCHEDULE_QUESTION.test(text) && !NOT_EXAM_SCHEDULE.test(text);
+}
+
+/**
+ * Matches a section however it is spaced ("BSIT 2A", "bsit-2a"), but not inside
+ * a longer one: "BSIT 1" is not "BSIT 11" or "BSIT 1-A". Null when the section
+ * has no program or no number, because "2A" alone fits several programs.
+ */
+function sectionPattern(section: string): RegExp | null {
+  const parts = section.match(/\p{L}+|\p{N}+/gu) ?? [];
+  if (!/\p{L}{2}/u.test(section) || !/\p{N}/u.test(section)) return null;
+  return new RegExp(
+    `(?<![\\p{L}\\p{N}][._-]?)${parts.join("[\\s._-]*")}(?![._-]?[\\p{L}\\p{N}])`,
+    "iu",
+  );
+}
+
+/**
+ * The schedule entries of one section. The model is not told which section
+ * the Student is in, so it must not see the rows of another one: an entry with the section in its
+ * title is kept whole, and any other entry keeps only the lines that name it.
+ * ponytail: a title that names several sections is kept whole. Official files
+ * become one entry per section, so split an entry like that if an Admin makes one.
+ */
+export function entriesForSection(
+  entries: KnowledgeEntry[],
+  section: string,
+): KnowledgeEntry[] {
+  const pattern = sectionPattern(section);
+  if (!pattern) return [];
+  return entries.filter((e) => e.category === "schedules").flatMap((e) => {
+    if (pattern.test(e.title)) return [e];
+    const lines = e.content.split("\n").filter((line) => pattern.test(line));
+    return lines.length > 0 ? [{ ...e, content: lines.join("\n") }] : [];
+  });
 }
 
 export const SECTION_REQUIRED_REPLY: Record<Language, string> = {
