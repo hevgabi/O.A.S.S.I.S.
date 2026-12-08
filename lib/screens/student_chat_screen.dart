@@ -115,21 +115,10 @@ class _StudentChatScreenState extends State<StudentChatScreen> {
 
   Future<Map<String, ResponseRating>> _readRatings(
     Iterable<ChatMessage> messages,
-  ) async {
-    final responses = messages.where((message) => message.isOassisResponse);
-    final entries = await Future.wait(
-      responses.map((message) async {
-        final feedback = await _chatService.fetchResponseFeedback(
-          responseMessageId: message.id,
-        );
-        return MapEntry(message.id, feedback?.rating);
-      }),
-    );
-    return {
-      for (final entry in entries)
-        if (entry.value != null) entry.key: entry.value!,
-    };
-  }
+  ) => _chatService.fetchRatings([
+    for (final message in messages)
+      if (message.isOassisResponse) message.id,
+  ]);
 
   void _onScroll() {
     if (_scrollController.hasClients &&

@@ -321,6 +321,12 @@ async function generate(
       hit_count: 0,
     });
     if (error) console.error(error);
+    // The version changes every day and with every knowledge edit. Older answers
+    // are never used again.
+    background(
+      admin.from("response_cache").delete().neq("knowledge_version", version),
+      "cache cleanup",
+    );
   }
 
   return {

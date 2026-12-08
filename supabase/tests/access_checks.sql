@@ -307,7 +307,7 @@ select pg_temp.chk('visitor: expired entries are not retrievable', 'anon', null,
   $s$update public.knowledge_entries set valid_until=current_date - 1 where entry_id='00000000-0000-4000-8000-0000000000f1'$s$);
 select pg_temp.chk('visitor: cannot resolve inquiries', 'anon', null,
   $s$select public.admin_resolve_inquiry('00000000-0000-4000-8000-000000000a11')$s$, 'error', null, 'permission denied');
-select pg_temp.chk('visitor: can log an answered question', 'anon', null,
+select pg_temp.chk('server: can log an answered Visitor question', 'service_role', null,
   $s$select public.log_visitor_question('Where is the registrar?', true)$s$, 'ok');
 select pg_temp.chk('visitor: unanswered question stored with NULL message_id', 'postgres', null,
   $s$select 1 from public.unanswered_inquiries where inquiry_text='Visitor asks' and message_id is null$s$, 'rows', 1, null,
@@ -315,7 +315,7 @@ select pg_temp.chk('visitor: unanswered question stored with NULL message_id', '
 select pg_temp.chk('visitor: log row stored with NULL message_id', 'postgres', null,
   $s$select 1 from public.interaction_logs where question_text='Visitor asks' and message_id is null$s$, 'rows', 1, null,
   $s$select public.log_visitor_question('Visitor asks', false)$s$);
-select pg_temp.chk('visitor: empty question rejected', 'anon', null,
+select pg_temp.chk('server: empty Visitor question rejected', 'service_role', null,
   $s$select public.log_visitor_question('  ', true)$s$, 'error', null, 'invalid_input');
 select pg_temp.chk('visitor: cannot send Student messages', 'anon', null,
   $s$select * from public.send_student_message('hi')$s$, 'error', null, 'permission denied');
@@ -915,6 +915,48 @@ select pg_temp.chk('summary: a rating on a deleted reply is left out', 'authenti
 select pg_temp.chk('summary: topics use the first cited entry, most asked first', 'authenticated', 'admin@mail.com',
   $s$select 1 where public.admin_get_summary() -> 'top_topics' = '[{"category":"enrollment","count":2},{"category":"general","count":1}]'::jsonb$s$, 'rows', 1, null,
   $s$delete from public.reply_traces; insert into public.reply_traces (channel, method, answered, source_ids) values ('visitor', 'llm', true, array['00000000-0000-4000-8000-0000000000f1']::uuid[]), ('student', 'cache', true, array['00000000-0000-4000-8000-0000000000f1']::uuid[]), ('student', 'llm', true, array['00000000-0000-4000-8000-0000000000f2', '00000000-0000-4000-8000-0000000000f1']::uuid[]), ('visitor', 'llm', false, '{}'); update public.knowledge_entries set category = 'enrollment' where entry_id = '00000000-0000-4000-8000-0000000000f1'$s$);
+
+-- ===================== 20. CHAT PRIVACY AND LIMITS (migration 26) =====================
+-- newstudent@mail.com is made active here, so these are two real Students.
+select pg_temp.chk('privacy: another active Student cannot read the conversation', 'authenticated', 'newstudent@mail.com',
+  $s$select * from public.conversations$s$, 'rows', 0, null,
+  $s$update public.profiles set account_status = 'active', activated_at = now() where email = 'newstudent@mail.com'$s$);
+select pg_temp.chk('privacy: another active Student cannot read the messages', 'authenticated', 'newstudent@mail.com',
+  $s$select * from public.messages$s$, 'rows', 0, null,
+  $s$update public.profiles set account_status = 'active', activated_at = now() where email = 'newstudent@mail.com'$s$);
+select pg_temp.chk('privacy: another active Student cannot read the history', 'authenticated', 'newstudent@mail.com',
+  $s$select * from public.get_my_messages()$s$, 'rows', 0, null,
+  $s$update public.profiles set account_status = 'active', activated_at = now() where email = 'newstudent@mail.com'$s$);
+select pg_temp.chk('privacy: another active Student cannot read the ratings', 'authenticated', 'newstudent@mail.com',
+  $s$select * from public.response_feedback$s$, 'rows', 0, null,
+  $s$update public.profiles set account_status = 'active', activated_at = now() where email = 'newstudent@mail.com'$s$);
+select pg_temp.chk('privacy: another active Student cannot read the profile', 'authenticated', 'newstudent@mail.com',
+  $s$select * from public.profiles where email <> 'newstudent@mail.com'$s$, 'rows', 0, null,
+  $s$update public.profiles set account_status = 'active', activated_at = now() where email = 'newstudent@mail.com'$s$);
+select pg_temp.chk('privacy: another active Student cannot edit a message', 'authenticated', 'newstudent@mail.com',
+  $s$select public.edit_my_message('00000000-0000-4000-8000-0000000000d1', 'x')$s$, 'error', null, 'not_found',
+  $s$update public.profiles set account_status = 'active', activated_at = now() where email = 'newstudent@mail.com'$s$);
+select pg_temp.chk('privacy: another active Student cannot delete a message', 'authenticated', 'newstudent@mail.com',
+  $s$select public.archive_my_message('00000000-0000-4000-8000-0000000000d1')$s$, 'error', null, 'not_found',
+  $s$update public.profiles set account_status = 'active', activated_at = now() where email = 'newstudent@mail.com'$s$);
+select pg_temp.chk('privacy: another active Student cannot rate a reply', 'authenticated', 'newstudent@mail.com',
+  $s$select public.submit_response_feedback('00000000-0000-4000-8000-0000000000d2', 'down')$s$, 'error', null, 'not_found',
+  $s$update public.profiles set account_status = 'active', activated_at = now() where email = 'newstudent@mail.com'$s$);
+select pg_temp.chk('privacy: an Admin cannot read ratings directly', 'authenticated', 'admin@mail.com',
+  $s$select * from public.response_feedback$s$, 'rows', 0, null);
+select pg_temp.chk('limits: a Visitor cannot write Visitor logs directly', 'anon', null,
+  $s$select public.log_visitor_question('x', false)$s$, 'error', null, 'permission denied');
+select pg_temp.chk('limits: a Student cannot write Visitor logs directly', 'authenticated', 'student@mail.com',
+  $s$select public.log_visitor_question('x', false)$s$, 'error', null, 'permission denied');
+select pg_temp.chk('limits: a Student can send the 20th message of a minute', 'authenticated', 'student@mail.com',
+  $s$select public.send_student_message('hi')$s$, 'ok', null, null,
+  $s$insert into public.messages (conversation_id, sender_type, content) select '00000000-0000-4000-8000-0000000000c1', 'student', 'm' from generate_series(1, 19)$s$);
+select pg_temp.chk('limits: the 21st message of a minute is refused', 'authenticated', 'student@mail.com',
+  $s$select public.send_student_message('hi')$s$, 'error', null, 'rate_limited',
+  $s$insert into public.messages (conversation_id, sender_type, content) select '00000000-0000-4000-8000-0000000000c1', 'student', 'm' from generate_series(1, 20)$s$);
+select pg_temp.chk('limits: one Student does not use up the limit of another', 'authenticated', 'newstudent@mail.com',
+  $s$select public.send_student_message('hi')$s$, 'ok', null, null,
+  $s$insert into public.messages (conversation_id, sender_type, content) select '00000000-0000-4000-8000-0000000000c1', 'student', 'm' from generate_series(1, 20); update public.profiles set account_status = 'active', activated_at = now() where email = 'newstudent@mail.com'$s$);
 
 -- ===================== runner =====================
 create function pg_temp.run_checks()

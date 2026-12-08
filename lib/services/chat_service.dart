@@ -58,9 +58,8 @@ abstract interface class ChatService {
     required ResponseRating rating,
   });
 
-  Future<ResponseFeedback?> fetchResponseFeedback({
-    required String responseMessageId,
-  });
+  /// The ratings of these responses. Responses without one are left out.
+  Future<Map<String, ResponseRating>> fetchRatings(List<String> responseIds);
 }
 
 /// Raised while no approved persistent-chat backend is configured.
@@ -205,16 +204,19 @@ class SupabaseChatService implements ChatService {
   }
 
   @override
-  Future<ResponseFeedback?> fetchResponseFeedback({
-    required String responseMessageId,
-  }) async {
+  Future<Map<String, ResponseRating>> fetchRatings(
+    List<String> responseIds,
+  ) async {
+    if (responseIds.isEmpty) return {};
     try {
-      final row = await _client
+      final rows = await _client
           .from('response_feedback')
-          .select()
-          .eq('response_message_id', responseMessageId)
-          .maybeSingle();
-      return row == null ? null : _feedbackFromRow(row);
+          .select('response_message_id, rating')
+          .inFilter('response_message_id', responseIds);
+      return {
+        for (final row in rows)
+          row['response_message_id'] as String: _rating(row['rating']),
+      };
     } on PostgrestException catch (error) {
       throw ChatOperationException(_messageFor(error));
     }
@@ -260,12 +262,15 @@ class SupabaseChatService implements ChatService {
     mood: ReplyMood.parse(row['mood']),
   );
 
+  ResponseRating _rating(Object? value) =>
+      value == 'up' ? ResponseRating.up : ResponseRating.down;
+
   ResponseFeedback _feedbackFromRow(Map<String, dynamic> row) =>
       ResponseFeedback(
         id: row['feedback_id'] as String,
         messageId: row['response_message_id'] as String,
         studentId: AuthService.instance.currentUser!.id,
-        rating: row['rating'] == 'up' ? ResponseRating.up : ResponseRating.down,
+        rating: _rating(row['rating']),
         updatedAt: DateTime.parse(row['submitted_at'] as String),
       );
 
@@ -280,6 +285,7 @@ class SupabaseChatService implements ChatService {
     '42501' => 'Your session no longer has access. Please sign in again.',
     'P0002' => 'That item is no longer available.',
     '22023' => 'Please check the message and try again.',
+    'PT429' => 'You are sending messages too fast. Wait a minute, then retry.',
     _ => 'The chat service is unavailable. Please try again.',
   };
 }
@@ -472,12 +478,12 @@ class DemoChatService implements ChatService {
   }
 
   @override
-  Future<ResponseFeedback?> fetchResponseFeedback({
-    required String responseMessageId,
-  }) async {
-    _responseForCurrentStudent(responseMessageId);
+  Future<Map<String, ResponseRating>> fetchRatings(
+    List<String> responseIds,
+  ) async {
+    responseIds.forEach(_responseForCurrentStudent);
     await _delay();
-    return _feedbackByResponse[responseMessageId];
+    return {for (final id in responseIds) id: ?_feedbackByResponse[id]?.rating};
   }
 
   @override
