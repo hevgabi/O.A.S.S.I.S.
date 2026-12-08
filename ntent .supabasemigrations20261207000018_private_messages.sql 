@@ -1,0 +1,17 @@
+[35msupabase/migrations/20261104000010_service_functions.sql[m[36m:[m[32m190[m[36m:[m  [1;31minsert into public.interaction_logs[m (message_id, question_text)
+[35msupabase/migrations/20261104000010_service_functions.sql[m[36m:[m[32m376[m[36m:[mcreate function public.[1;31mlog_visitor_question[m(
+[35msupabase/migrations/20261104000010_service_functions.sql[m[36m:[m[32m393[m[36m:[m  [1;31minsert into public.interaction_logs[m (message_id, question_text)
+[35msupabase/migrations/20261104000010_service_functions.sql[m[36m:[m[32m549[m[36m:[m  public.[1;31mlog_visitor_question[m(text, boolean),
+[35msupabase/migrations/20261104000010_service_functions.sql[m[36m:[m[32m579[m[36m:[mgrant execute on function public.[1;31mlog_visitor_question[m(text, boolean)
+[35msupabase/migrations/20261207000018_private_messages.sql[m[36m:[m[32m4[m[36m:[m-- logs it with [1;31mlog_student_question[m only after it knows the message is an
+[35msupabase/migrations/20261207000018_private_messages.sql[m[36m:[m[32m50[m[36m:[mcreate function public.[1;31mlog_student_question[m(p_message_id uuid, p_answered boolean)
+[35msupabase/migrations/20261207000018_private_messages.sql[m[36m:[m[32m66[m[36m:[m  [1;31minsert into public.interaction_logs[m (message_id, question_text)
+[35msupabase/migrations/20261207000018_private_messages.sql[m[36m:[m[32m78[m[36m:[mrevoke all on function public.[1;31mlog_student_question[m(uuid, boolean)
+[35msupabase/migrations/20261207000018_private_messages.sql[m[36m:[m[32m80[m[36m:[mgrant execute on function public.[1;31mlog_student_question[m(uuid, boolean) to service_role;
+[35msupabase/migrations/20261208000021_context_logs.sql[m[36m:[m[32m125[m[36m:[mdrop function public.[1;31mlog_student_question[m(uuid, boolean);
+[35msupabase/migrations/20261208000021_context_logs.sql[m[36m:[m[32m126[m[36m:[mcreate function public.[1;31mlog_student_question[m(
+[35msupabase/migrations/20261208000021_context_logs.sql[m[36m:[m[32m146[m[36m:[m  [1;31minsert into public.interaction_logs[m (message_id, question_text, answer_text, answered)
+[35msupabase/migrations/20261208000021_context_logs.sql[m[36m:[m[32m158[m[36m:[mcreate or replace function public.[1;31mlog_visitor_question[m(
+[35msupabase/migrations/20261208000021_context_logs.sql[m[36m:[m[32m175[m[36m:[m  [1;31minsert into public.interaction_logs[m (message_id, question_text, answered)
+[35msupabase/migrations/20261208000021_context_logs.sql[m[36m:[m[32m429[m[36m:[m  public.[1;31mlog_student_question[m(uuid, boolean, text),
+[35msupabase/migrations/20261208000021_context_logs.sql[m[36m:[m[32m437[m[36m:[m  public.[1;31mlog_student_question[m(uuid, boolean, text),

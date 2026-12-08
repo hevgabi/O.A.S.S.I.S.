@@ -872,3 +872,52 @@ select 9999, 'SUMMARY',
          || count(*) filter (where result = 'FAIL') || ' failed, ' || count(*) || ' total'
 from r
 order by seq;
+
+-- C3: Admin Summary access tests
+
+select pg_temp.chk(
+  'admin: can access summary',
+  'authenticated',
+  'admin@mail.com',
+  $s$
+    select *
+    from public.admin_get_summary(
+      current_date,
+      current_date
+    )
+  $s$,
+  'rows',
+  1
+);
+
+select pg_temp.chk(
+  'student: cannot access summary',
+  'authenticated',
+  'student@mail.com',
+  $s$
+    select *
+    from public.admin_get_summary(
+      current_date,
+      current_date
+    )
+  $s$,
+  'error',
+  null,
+  'forbidden'
+);
+
+select pg_temp.chk(
+  'visitor: cannot access summary',
+  'anon',
+  null,
+  $s$
+    select *
+    from public.admin_get_summary(
+      current_date,
+      current_date
+    )
+  $s$,
+  'error',
+  null,
+  'permission denied'
+);

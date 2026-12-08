@@ -1,0 +1,16 @@
+[35msupabase/README.md[m[36m:[m[32m172[m[36m:[m* **Visitor logging is unauthenticated** (`[1;31mlog_visitor_question[m` is granted to
+[35msupabase/all_in_one_dev_setup.sql[m[36m:[m[32m90[m[36m:[mdrop function if exists public.[1;31mlog_visitor_question[m(text, boolean);
+[35msupabase/all_in_one_dev_setup.sql[m[36m:[m[32m915[m[36m:[mcreate function public.[1;31mlog_visitor_question[m(
+[35msupabase/all_in_one_dev_setup.sql[m[36m:[m[32m1088[m[36m:[m  public.[1;31mlog_visitor_question[m(text, boolean),
+[35msupabase/all_in_one_dev_setup.sql[m[36m:[m[32m1118[m[36m:[mgrant execute on function public.[1;31mlog_visitor_question[m(text, boolean)
+[35msupabase/all_in_one_dev_setup.sql[m[36m:[m[32m2609[m[36m:[mcreate or replace function public.[1;31mlog_visitor_question[m(
+[35msupabase/functions/chat-reply/index.ts[m[36m:[m[32m536[m[36m:[m      const { error } = await admin.rpc("[1;31mlog_visitor_question[m", {
+[35msupabase/migrations/20261104000010_service_functions.sql[m[36m:[m[32m376[m[36m:[mcreate function public.[1;31mlog_visitor_question[m(
+[35msupabase/migrations/20261104000010_service_functions.sql[m[36m:[m[32m549[m[36m:[m  public.[1;31mlog_visitor_question[m(text, boolean),
+[35msupabase/migrations/20261104000010_service_functions.sql[m[36m:[m[32m579[m[36m:[mgrant execute on function public.[1;31mlog_visitor_question[m(text, boolean)
+[35msupabase/migrations/20261208000021_context_logs.sql[m[36m:[m[32m158[m[36m:[mcreate or replace function public.[1;31mlog_visitor_question[m(
+[35msupabase/rollback/rollback_all.sql[m[36m:[m[32m83[m[36m:[mdrop function if exists public.[1;31mlog_visitor_question[m(text, boolean);
+[35msupabase/tests/access_checks.sql[m[36m:[m[32m311[m[36m:[m  $s$select public.[1;31mlog_visitor_question[m('Where is the registrar?', true)$s$, 'ok');
+[35msupabase/tests/access_checks.sql[m[36m:[m[32m314[m[36m:[m  $s$select public.[1;31mlog_visitor_question[m('Visitor asks', false)$s$);
+[35msupabase/tests/access_checks.sql[m[36m:[m[32m317[m[36m:[m  $s$select public.[1;31mlog_visitor_question[m('Visitor asks', false)$s$);
+[35msupabase/tests/access_checks.sql[m[36m:[m[32m319[m[36m:[m  $s$select public.[1;31mlog_visitor_question[m('  ', true)$s$, 'error', null, 'invalid_input');

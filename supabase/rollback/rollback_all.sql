@@ -117,3 +117,6 @@ drop function if exists public.current_profile_id();
 
 -- Earlier prototype function (safe if it does not exist)
 drop function if exists public.handle_new_user();
+
+---- C3: Admin Summary
+drop function if exists public.admin_get_summary(date, date);
