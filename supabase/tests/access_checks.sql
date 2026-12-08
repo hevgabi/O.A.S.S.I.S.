@@ -880,6 +880,42 @@ select pg_temp.chk('announcements: End now refuses an ended one', 'authenticated
   $s$select public.admin_end_announcement('00000000-0000-4000-8000-000000000243')$s$, 'error', null, 'not_found', 
   $s$insert into public.announcements (announcement_id, created_by_profile_id, title, message, starts_at, ends_at) values ('00000000-0000-4000-8000-000000000241', '00000000-0000-4000-8000-0000000000a1', 'T41', 'M', now() - interval '1 hour', now() + interval '1 hour'); insert into public.announcements (announcement_id, created_by_profile_id, title, message, starts_at, ends_at) values ('00000000-0000-4000-8000-000000000242', '00000000-0000-4000-8000-0000000000a1', 'T42', 'M', now() + interval '1 hour', now() + interval '2 hours'); insert into public.announcements (announcement_id, created_by_profile_id, title, message, starts_at, ends_at) values ('00000000-0000-4000-8000-000000000243', '00000000-0000-4000-8000-0000000000a1', 'T43', 'M', now() - interval '2 hours', now() - interval '1 hour')$s$);
 
+-- ===================== 19. ADMIN SUMMARY (migration 25) =====================
+select pg_temp.chk('summary: a Visitor cannot read it', 'anon', null,
+  $s$select public.admin_get_summary()$s$, 'error', null, 'permission denied');
+select pg_temp.chk('summary: a Student cannot read it', 'authenticated', 'student@mail.com',
+  $s$select public.admin_get_summary()$s$, 'error', null, 'forbidden');
+select pg_temp.chk('summary: days must be 1 or more', 'authenticated', 'admin@mail.com',
+  $s$select public.admin_get_summary(0)$s$, 'error', null, 'invalid_input');
+select pg_temp.chk('summary: days can be up to 366', 'authenticated', 'admin@mail.com',
+  $s$select public.admin_get_summary(367)$s$, 'error', null, 'invalid_input');
+select pg_temp.chk('summary: all time counts Student and Visitor questions', 'authenticated', 'admin@mail.com',
+  $s$select 1 where public.admin_get_summary() -> 'total_questions' = '3'::jsonb$s$, 'rows', 1, null);
+select pg_temp.chk('summary: all time counts the unanswered ones', 'authenticated', 'admin@mail.com',
+  $s$select 1 where public.admin_get_summary() -> 'unanswered_questions' = '2'::jsonb$s$, 'rows', 1, null);
+select pg_temp.chk('summary: 7 days start at midnight in the Philippines', 'authenticated', 'admin@mail.com',
+  $s$select 1 where public.admin_get_summary(7) -> 'total_questions' = '1'::jsonb$s$, 'rows', 1, null,
+  $s$delete from public.interaction_logs; insert into public.interaction_logs (question_text, answered, recorded_at) values ('in', false, (date_trunc('day', now() at time zone 'Asia/Manila') - interval '6 days') at time zone 'Asia/Manila'), ('out', false, (date_trunc('day', now() at time zone 'Asia/Manila') - interval '6 days') at time zone 'Asia/Manila' - interval '1 second')$s$);
+select pg_temp.chk('summary: an empty period gives zeros and empty lists', 'authenticated', 'admin@mail.com',
+  $s$select 1 where public.admin_get_summary(1) = '{"total_questions":0,"unanswered_questions":0,"helpful_count":0,"not_helpful_count":0,"top_topics":[],"not_helpful_answers":[]}'::jsonb$s$, 'rows', 1, null);
+select pg_temp.chk('summary: counts a Helpful rating', 'authenticated', 'admin@mail.com',
+  $s$select 1 where public.admin_get_summary() -> 'helpful_count' = '1'::jsonb$s$, 'rows', 1, null);
+select pg_temp.chk('summary: lists a Not helpful answer with the Admin copy', 'authenticated', 'admin@mail.com',
+  $s$select 1 where public.admin_get_summary() -> 'not_helpful_answers' = '[{"question_text":"What documents do I need for enrollment?","answer_text":"Kept copy"}]'::jsonb$s$, 'rows', 1, null,
+  $s$update public.response_feedback set rating = 'down'; update public.interaction_logs set answer_text = 'Kept copy' where message_id = '00000000-0000-4000-8000-0000000000d1'$s$);
+select pg_temp.chk('summary: never shows an answer the logs did not keep', 'authenticated', 'admin@mail.com',
+  $s$select 1 where public.admin_get_summary() -> 'not_helpful_answers' = '[{"question_text":"What documents do I need for enrollment?","answer_text":null}]'::jsonb$s$, 'rows', 1, null,
+  $s$update public.response_feedback set rating = 'down'$s$);
+select pg_temp.chk('summary: a rating on a personal reply is left out', 'authenticated', 'admin@mail.com',
+  $s$select 1 where public.admin_get_summary() -> 'not_helpful_count' = '0' and public.admin_get_summary() -> 'not_helpful_answers' = '[]'$s$, 'rows', 1, null,
+  $s$update public.response_feedback set rating = 'down'; delete from public.interaction_logs where message_id = '00000000-0000-4000-8000-0000000000d1'$s$);
+select pg_temp.chk('summary: a rating on a deleted reply is left out', 'authenticated', 'admin@mail.com',
+  $s$select 1 where public.admin_get_summary() -> 'helpful_count' = '0'::jsonb$s$, 'rows', 1, null,
+  $s$update public.messages set archived_at = now() where message_id in ('00000000-0000-4000-8000-0000000000d1', '00000000-0000-4000-8000-0000000000d2')$s$);
+select pg_temp.chk('summary: topics use the first cited entry, most asked first', 'authenticated', 'admin@mail.com',
+  $s$select 1 where public.admin_get_summary() -> 'top_topics' = '[{"category":"enrollment","count":2},{"category":"general","count":1}]'::jsonb$s$, 'rows', 1, null,
+  $s$delete from public.reply_traces; insert into public.reply_traces (channel, method, answered, source_ids) values ('visitor', 'llm', true, array['00000000-0000-4000-8000-0000000000f1']::uuid[]), ('student', 'cache', true, array['00000000-0000-4000-8000-0000000000f1']::uuid[]), ('student', 'llm', true, array['00000000-0000-4000-8000-0000000000f2', '00000000-0000-4000-8000-0000000000f1']::uuid[]), ('visitor', 'llm', false, '{}'); update public.knowledge_entries set category = 'enrollment' where entry_id = '00000000-0000-4000-8000-0000000000f1'$s$);
+
 -- ===================== runner =====================
 create function pg_temp.run_checks()
 returns table (seq int, name text, result text, detail text)

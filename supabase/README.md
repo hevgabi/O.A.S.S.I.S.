@@ -9,10 +9,10 @@ indexes, extra checks) is additive and listed under "Decisions".
 
 ```
 supabase/
-  migrations/      24 ordered SQL files (apply in filename order)
+  migrations/      25 ordered SQL files (apply in filename order)
   rollback/        rollback_all.sql (reverse order, dev only)
   seed.sql         development data for every role
-  tests/           access_checks.sql (270 PASS/FAIL checks, self-cleaning)
+  tests/           access_checks.sql (284 PASS/FAIL checks, self-cleaning)
   all_in_one_dev_setup.sql   generated: rollback + migrations + seed
 docs/backend_service_contracts.md   what other members call
 env.example.json                    variable names only (no secrets)
@@ -46,6 +46,7 @@ env.example.json                    variable names only (no secrets)
 | 22 | `..._memory_and_topics.sql` | `student_memories` (what OASSIS remembers; read only by that Student and the server, up to 20, deleted with the message it came from) and `student_details.memory_on`. `topic_suggestions` groups unanswered questions that one entry could answer. It holds no answer: an Admin writes the entry, then `admin_resolve_topic` closes the topic |
 | 23 | `..._exam_section.sql` | `student_details.exam_section` (optional, read only by that Student and the server); `save_my_details` takes it as an optional third argument |
 | 24 | `..._announcements.sql` | `announcements` (Admins only); `get_active_announcements` for everyone; `admin_end_announcement` |
+| 25 | `..._admin_summary.sql` | `admin_get_summary`: question totals, ratings, topics and answers marked Not helpful, for 1 to 366 days or all time |
 
 ## Environment variable names (values never go in Git)
 
@@ -143,6 +144,9 @@ Student, Admin, Visitor, disabled and provisioned accounts.
   inside a rolled-back transaction and pass. Checking 10,000 rows took 0.3 s
   and importing 50 took 1 s. The full 194-check suite has not been rerun on a
   clean database.
+* **Migration 25 (2026-12-09):** the full suite, 284/284, passes on a clean local in-memory
+  Postgres, except for the clock problem described under migrations 23 and 24. The Summary
+  screen was tried in a browser against the local mock. Not applied to Oassis-1 yet.
 * **Migrations 23 and 24 (2026-12-09):** the full suite, 270/270, passes on a clean local
   in-memory Postgres (setup run twice, rollback included). Posting, the banner in Visitor
   and Student chat, and End now were tried in a browser against a local mock that runs this
@@ -214,6 +218,6 @@ Student, Admin, Visitor, disabled and provisioned accounts.
 | 10 | Seed data for each role | Done |
 | 11 | Least-privilege rules | Done (RLS + column grants) |
 | 12 | Service contracts | Done (`docs/backend_service_contracts.md`) |
-| 13 | Test queries | Done (270 checks) |
+| 13 | Test queries | Done (284 checks) |
 | 14 | Backend README | Done (this file) |
 | 15 | Clean-DB run with results | Verified on emulated Postgres; **run on the real dev project and report** |

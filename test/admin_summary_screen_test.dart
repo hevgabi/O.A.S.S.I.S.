@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:oassis_app/models/admin_summary.dart';
 import 'package:oassis_app/screens/admin/summary_screen.dart';
 
 void main() {
@@ -62,5 +63,49 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.text('No data yet'), findsOneWidget);
+  });
+
+  testWidgets('changing the period reloads, and a failed load can be retried', (
+    WidgetTester tester,
+  ) async {
+    final asked = <int?>[];
+    await tester.pumpWidget(
+      MaterialApp(
+        home: AdminSummaryScreen(
+          loadSummary: (range) async {
+            asked.add(range.days);
+            await Future<void>.delayed(const Duration(milliseconds: 10));
+            if (asked.length == 2) throw Exception('offline');
+            return const AdminSummaryData(
+              campusQuestions: 5,
+              unansweredQuestions: 0,
+              helpfulRatings: 0,
+              notHelpfulRatings: 1,
+              topics: [],
+              notHelpfulAnswers: [
+                AdminSummaryFeedback(
+                  question: 'Where is the gym?',
+                  answer: null,
+                ),
+              ],
+            );
+          },
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('All time'));
+    await tester.pump();
+    await tester.pumpAndSettle();
+    expect(find.textContaining('Could not load the summary.'), findsOneWidget);
+
+    await tester.tap(find.text('Retry'));
+    await tester.pumpAndSettle();
+    expect(asked, [7, null, null]);
+    await tester.scrollUntilVisible(
+      find.text('The answer is not kept in the logs.'),
+      200,
+    );
+    expect(find.text('Where is the gym?'), findsOneWidget);
   });
 }
