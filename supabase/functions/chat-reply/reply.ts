@@ -232,6 +232,27 @@ export type Turn = { role: "user" | "oassis"; content: string };
 /** What a Student saved in their profile. Never sent for a Visitor. */
 export type AboutUser = { nickname: string | null; about_me: string | null };
 
+/** Private section used only by the server to select official schedules. */
+export type StudentProfile = AboutUser & { exam_section: string | null };
+
+const EXAM_SCHEDULE_QUESTION =
+  /\b(?:exam|exams|midterm|midterms|finals?|prelim|prelims|assessment)\b.*\b(?:when|date|schedule|kailan|kelan|oras|time)\b|\b(?:when|kailan|kelan)\b.*\b(?:exam|exams|midterm|midterms|finals?|prelim|prelims|assessment)\b/i;
+
+/** Questions that need the Student's saved section to select a schedule. */
+export function isExamScheduleQuestion(question: string): boolean {
+  return EXAM_SCHEDULE_QUESTION.test(question);
+}
+
+export const SECTION_REQUIRED_REPLY: Record<Language, string> = {
+  en: "Please add your section in Profile first so I can check the official exam schedule. You can clear it anytime.",
+  fil: "Ilagay muna ang section mo sa Profile para ma-check ko ang official exam schedule mo. Puwede mo rin itong i-clear anumang oras.",
+};
+
+export const SECTION_SCHEDULE_NOT_FOUND_REPLY: Record<Language, string> = {
+  en: "I couldn't find an official exam schedule for the section saved in your Profile. Please check the section format or ask the Registrar.",
+  fil: "Wala akong nakitang official exam schedule para sa section na naka-save sa Profile mo. I-check ang format ng section o magtanong sa Registrar.",
+};
+
 /** A fact OASSIS remembers about one Student. Read as that Student. */
 export type Memory = { memory_id: string; content: string };
 

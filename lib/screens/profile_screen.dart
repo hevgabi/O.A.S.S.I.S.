@@ -26,6 +26,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
   final _service = ProfileService.instance;
   final _nickname = TextEditingController();
   final _aboutMe = TextEditingController();
+  final _examSection = TextEditingController();
   Uint8List? _photo;
   bool _photoChanged = false;
   bool _loading = true;
@@ -42,6 +43,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
   void dispose() {
     _nickname.dispose();
     _aboutMe.dispose();
+    _examSection.dispose();
     super.dispose();
   }
 
@@ -59,6 +61,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
       setState(() {
         _nickname.text = details?.nickname ?? '';
         _aboutMe.text = details?.aboutMe ?? '';
+        _examSection.text = details?.examSection ?? '';
         _photo = photo;
         _loading = false;
       });
@@ -109,7 +112,11 @@ class _ProfileScreenState extends State<ProfileScreen> {
         }
         _photoChanged = false;
       }
-      await _service.save(nickname: _nickname.text, aboutMe: _aboutMe.text);
+      await _service.save(
+        nickname: _nickname.text,
+        aboutMe: _aboutMe.text,
+        examSection: _examSection.text,
+      );
       if (!mounted) return;
       if (widget.isSetup) {
         _openChat();
@@ -223,6 +230,27 @@ class _ProfileScreenState extends State<ProfileScreen> {
       ),
     ),
     const SizedBox(height: 8),
+    TextField(
+      controller: _examSection,
+      enabled: !_saving,
+      maxLength: ProfileService.maxExamSection,
+      textCapitalization: TextCapitalization.characters,
+      textInputAction: TextInputAction.done,
+      decoration: const InputDecoration(
+        labelText: 'Section (optional)',
+        hintText: 'Example: BSIT 2A',
+        helperText: 'Used only to find your official exam schedule',
+      ),
+    ),
+    Align(
+      alignment: Alignment.centerLeft,
+      child: TextButton.icon(
+        onPressed: _saving ? null : _examSection.clear,
+        icon: const Icon(Icons.clear_outlined),
+        label: const Text('Clear section'),
+      ),
+    ),
+    const SizedBox(height: 8),
     if (!widget.isSetup) ...[
       Card(
         margin: EdgeInsets.zero,
@@ -246,6 +274,9 @@ class _ProfileScreenState extends State<ProfileScreen> {
       'Everything here is optional. OASSIS uses your nickname and About me to '
       'talk with you, so they are sent to Google Gemini, the AI behind it. '
       'Do not include your full name, address, or other private details. '
+      'Your section stays private to you and the OASSIS server. It is used only '
+      'to match an official exam schedule and is not sent to Google Gemini or '
+      'shown to admins. You can clear it anytime. '
       'OASSIS also remembers small things you tell it in the chat, like your '
       'program. You can see and delete them in your profile. '
       'Your photo is not sent to the AI, and admins cannot see this page.\n\n'

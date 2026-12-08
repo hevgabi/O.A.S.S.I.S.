@@ -5,7 +5,12 @@ import 'package:supabase_flutter/supabase_flutter.dart';
 import 'auth_service.dart';
 import 'knowledge_base_service.dart';
 
-typedef StudentDetails = ({String? nickname, String? aboutMe, bool hasPhoto});
+typedef StudentDetails = ({
+  String? nickname,
+  String? aboutMe,
+  String? examSection,
+  bool hasPhoto,
+});
 
 typedef MemoryItem = ({String id, String content});
 
@@ -21,6 +26,7 @@ class ProfileService {
 
   static const maxNickname = 40;
   static const maxAboutMe = 300;
+  static const maxExamSection = 80;
   static const _maxPhotoBytes = 300 * 1024;
   static const _photo = {'photo': 'me'};
 
@@ -42,25 +48,35 @@ class ProfileService {
     return (
       nickname: row['nickname'] as String?,
       aboutMe: row['about_me'] as String?,
+      examSection: row['exam_section'] as String?,
       hasPhoto: row['photo_id'] != null,
     );
   }
 
   /// Blank text clears a field.
-  Future<void> save({required String nickname, required String aboutMe}) async {
+  Future<void> save({
+    required String nickname,
+    required String aboutMe,
+    required String examSection,
+  }) async {
     final client = _client;
     if (client == null) {
       String? clean(String text) => text.trim().isEmpty ? null : text.trim();
       _demoDetails[_userId] = (
         nickname: clean(nickname),
         aboutMe: clean(aboutMe),
+        examSection: clean(examSection),
         hasPhoto: _demoPhotos.containsKey(_userId),
       );
       return;
     }
     await client.rpc(
       'save_my_details',
-      params: {'p_nickname': nickname, 'p_about_me': aboutMe},
+      params: {
+        'p_nickname': nickname,
+        'p_about_me': aboutMe,
+        'p_exam_section': examSection,
+      },
     );
   }
 

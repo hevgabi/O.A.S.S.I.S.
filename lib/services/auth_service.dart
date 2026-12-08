@@ -260,8 +260,13 @@ class SupabaseAuthBackend implements AuthBackend {
 
   @override
   Future<AppUser?> refreshSession() async {
-    if (_client.auth.currentSession == null) return null;
+    final session = _client.auth.currentSession;
+    if (session == null) return null;
     try {
+      if (session.isExpired) {
+        final refreshed = await _client.auth.refreshSession();
+        if (refreshed.session == null) return null;
+      }
       return await _getProfile();
     } catch (_) {
       return null;

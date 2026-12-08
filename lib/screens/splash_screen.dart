@@ -4,6 +4,7 @@ import '../widgets/fox.dart';
 import '../widgets/oasis_header.dart';
 
 import '../app_routes.dart';
+import '../services/auth_service.dart';
 
 class SplashScreen extends StatefulWidget {
   const SplashScreen({super.key});
@@ -40,11 +41,22 @@ class _SplashScreenState extends State<SplashScreen>
       if (mounted) setState(() => _foxMood = FoxMood.wave);
     });
 
-    Future.delayed(const Duration(milliseconds: 4000), () {
-      if (!mounted) return;
+    _openInitialScreen();
+  }
 
-      Navigator.of(context).pushReplacementNamed(AppRoutes.entry);
-    });
+  /// Supabase restores its session from local storage on app start. Check it
+  /// before choosing the first screen, so a reload does not send a signed-in
+  /// Student back to the login page.
+  Future<void> _openInitialScreen() async {
+    await Future<void>.delayed(const Duration(milliseconds: 4000));
+    final restored = await AuthService.instance.refreshSession();
+    if (!mounted) return;
+    final route = restored
+        ? AuthService.instance.isAdmin
+              ? AppRoutes.knowledgeBase
+              : AppRoutes.studentChat
+        : AppRoutes.entry;
+    Navigator.of(context).pushReplacementNamed(route);
   }
 
   @override

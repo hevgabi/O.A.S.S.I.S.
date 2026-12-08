@@ -26,6 +26,10 @@ Future<void> main() async {
     await Supabase.initialize(
       url: supabaseUrl,
       publishableKey: supabasePublishableKey,
+      authOptions: const FlutterAuthClientOptions(
+        persistSession: true,
+        autoRefreshToken: true,
+      ),
     );
     AuthService.instance.configureBackend(
       SupabaseAuthBackend(Supabase.instance.client),

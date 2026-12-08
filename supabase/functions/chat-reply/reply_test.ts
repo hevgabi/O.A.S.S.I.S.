@@ -10,10 +10,12 @@ import {
   FALLBACK_REPLY,
   guessLanguage,
   isCrisis,
+  isExamScheduleQuestion,
   isPrivate,
   parseMemories,
   parseMood,
   parseReply,
+  SECTION_REQUIRED_REPLY,
 } from "./reply.ts";
 
 const entries = [
@@ -98,6 +100,21 @@ test("the profile of a Student is put in the prompt as data", () => {
     /<about_the_user>\nnickname: Jo\nabout me: \(not given\)\nmemories: \(off\)\n<\/about_the_user>/,
   );
   assert.match(buildPrompt("hi", entries), /nickname: \(not given\)/);
+});
+
+test("exam schedule questions need a section, but the section stays off the prompt", () => {
+  assert.ok(isExamScheduleQuestion("Kailan exam ko?"));
+  assert.ok(isExamScheduleQuestion("What is my midterm schedule?"));
+  assert.ok(!isExamScheduleQuestion("How do I prepare for an exam?"));
+
+  const privateProfile = {
+    nickname: "Jo",
+    about_me: null,
+    exam_section: "BSIT 2A",
+  };
+  const prompt = buildPrompt("Kailan exam ko?", entries, [], privateProfile);
+  assert.doesNotMatch(prompt, /BSIT 2A/);
+  assert.match(SECTION_REQUIRED_REPLY.fil, /section/i);
 });
 
 test("history is cleaned, capped and put in the prompt", () => {

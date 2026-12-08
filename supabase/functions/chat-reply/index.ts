@@ -14,7 +14,6 @@
 // Secrets: GEMINI_API_KEY (required), GEMINI_MODEL (optional).
 import { createClient } from "npm:@supabase/supabase-js@2";
 import {
-  type AboutUser,
   adminCopy,
   buildPrompt,
   cachedMood,
@@ -23,6 +22,7 @@ import {
   ERROR_REPLY,
   guessLanguage,
   isCrisis,
+  isExamScheduleQuestion,
   isPrivate,
   type Kind,
   type KnowledgeEntry,
@@ -36,6 +36,9 @@ import {
   PROMPT_VERSION,
   REPLY_SCHEMA,
   SLOW_DOWN_REPLY,
+  SECTION_REQUIRED_REPLY,
+  SECTION_SCHEDULE_NOT_FOUND_REPLY,
+  type StudentProfile,
   SYSTEM_PROMPT,
   type Turn,
 } from "./reply.ts";
@@ -169,6 +172,24 @@ async function retrieve(question: string, history: Turn[]) {
   return data as KnowledgeEntry[];
 }
 
+function sectionKey(value: string) {
+  return value.toLowerCase().replace(/[^a-z0-9]/g, "");
+}
+
+/** The section is matched locally and never sent to Gemini. */
+async function retrieveExamSchedule(section: string): Promise<KnowledgeEntry[]> {
+  const { data, error } = await admin.rpc("get_published_knowledge", {
+    p_search: section,
+    p_limit: 100,
+  });
+  if (error) throw error;
+  const key = sectionKey(section);
+  return (data as KnowledgeEntry[]).filter((entry) =>
+    entry.category === "schedules" &&
+    sectionKey(`${entry.title}\n${entry.content}`).includes(key)
+  );
+}
+
 /** Lowercase, single spaces, no trailing punctuation. */
 function questionKey(question: string) {
   return question.toLowerCase().replace(/\s+/g, " ").replace(/[?.!\s]+$/, "")
@@ -192,12 +213,62 @@ function crisisReply(question: string): Generated {
 async function generate(
   question: string,
   history: Turn[] = [],
-  about: AboutUser | null = null,
+  about: StudentProfile | null = null,
   memories: Memory[] | null = null,
 ): Promise<Generated> {
   const personal = about !== null || (memories?.length ?? 0) > 0;
   // Answered without the model, so it works when Gemini is down.
   if (isCrisis(question)) return crisisReply(question);
+
+  // Exam schedules are section-specific. They bypass the shared response
+  // cache, so two Students cannot receive each other's schedule.
+  if (isExamScheduleQuestion(question)) {
+    const language = guessLanguage(question);
+    const section = about?.exam_section?.trim();
+    if (!section) {
+      return {
+        answered: true,
+        answer: SECTION_REQUIRED_REPLY[language],
+        sources: [], sourceIds: [], kind: "clarify", mood: "neutral",
+        remember: [], method: "llm", retrievedIds: [],
+      };
+    }
+    const entries = await retrieveExamSchedule(section);
+    if (entries.length === 0) {
+      return {
+        answered: false,
+        answer: SECTION_SCHEDULE_NOT_FOUND_REPLY[language],
+        sources: [], sourceIds: [], kind: "campus", mood: "concerned",
+        remember: [], method: "llm", retrievedIds: [],
+      };
+    }
+    const body = await gemini(`${model}:generateContent`, {
+      systemInstruction: { parts: [{ text: SYSTEM_PROMPT }] },
+      contents: [{
+        role: "user",
+        parts: [{ text: buildPrompt(question, entries, history, about, memories) }],
+      }],
+      generationConfig: {
+        responseMimeType: "application/json",
+        responseSchema: REPLY_SCHEMA,
+        temperature: 0.2,
+      },
+    });
+    const text = (body.candidates?.[0]?.content?.parts ?? [])
+      .map((part: { text?: string }) => part.text ?? "").join("");
+    const reply = parseReply(text, entries, question);
+    return {
+      ...reply,
+      mood: parseMood(text, reply),
+      remember: parseMemories(text, reply.kind, memories),
+      sources: entries.filter((e) => reply.sourceIds.includes(e.entry_id))
+        .map((e) => e.title),
+      method: "llm",
+      retrievedIds: entries.map((e) => e.entry_id),
+      inputTokens: body.usageMetadata?.promptTokenCount,
+      outputTokens: body.usageMetadata?.candidatesTokenCount,
+    };
+  }
 
   // Only first questions are cached: a follow-up depends on the conversation.
   const key = history.length === 0 ? questionKey(question) : null;
@@ -445,7 +516,7 @@ async function studentReply(req: Request, messageId: string) {
   );
 
   const { data: about, error: aboutError } = await asCaller
-    .from("student_details").select("nickname, about_me, memory_on")
+    .from("student_details").select("nickname, about_me, exam_section, memory_on")
     .maybeSingle();
   if (aboutError) console.error(aboutError);
 
@@ -473,7 +544,7 @@ async function studentReply(req: Request, messageId: string) {
         history,
         earlier.filter((m) => m.sender_type === "student")
           .map((m) => m.message_id),
-        about?.nickname || about?.about_me ? about : null,
+        about?.nickname || about?.about_me || about?.exam_section ? about : null,
         memories,
       );
       content = reply.answer;
