@@ -4,6 +4,7 @@ import '../widgets/fox.dart';
 import '../widgets/oasis_header.dart';
 
 import '../app_routes.dart';
+import '../services/auth_service.dart';
 
 class SplashScreen extends StatefulWidget {
   const SplashScreen({super.key});
@@ -43,7 +44,14 @@ class _SplashScreenState extends State<SplashScreen>
     Future.delayed(const Duration(milliseconds: 4000), () {
       if (!mounted) return;
 
-      Navigator.of(context).pushReplacementNamed(AppRoutes.entry);
+      final auth = AuthService.instance;
+      Navigator.of(context).pushReplacementNamed(
+        auth.isAdmin
+            ? AppRoutes.knowledgeBase
+            : auth.isStudent
+            ? AppRoutes.studentChat
+            : AppRoutes.entry,
+      );
     });
   }
 

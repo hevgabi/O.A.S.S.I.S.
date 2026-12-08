@@ -20,9 +20,11 @@ import {
   cachedMood,
   cleanHistory,
   CRISIS_REPLY,
+  entriesForSection,
   ERROR_REPLY,
   guessLanguage,
   isCrisis,
+  isExamScheduleQuestion,
   isPrivate,
   type Kind,
   type KnowledgeEntry,
@@ -36,6 +38,8 @@ import {
   PROMPT_VERSION,
   REPLY_SCHEMA,
   SLOW_DOWN_REPLY,
+  SECTION_REQUIRED_REPLY,
+  SECTION_SCHEDULE_NOT_FOUND_REPLY,
   SYSTEM_PROMPT,
   type Turn,
 } from "./reply.ts";
@@ -169,6 +173,20 @@ async function retrieve(question: string, history: Turn[]) {
   return data as KnowledgeEntry[];
 }
 
+/**
+ * The section is matched here, not by Gemini. Searching only its program also
+ * finds "BSIT-2A" for a Student who saved "BSIT 2A".
+ * ponytail: reads the 100 newest entries that name the program.
+ */
+async function retrieveExamSchedule(section: string): Promise<KnowledgeEntry[]> {
+  const { data, error } = await admin.rpc("get_published_knowledge", {
+    p_search: section.match(/\p{L}{2,}/u)?.[0] ?? section,
+    p_limit: 100,
+  });
+  if (error) throw error;
+  return entriesForSection(data as KnowledgeEntry[], section);
+}
+
 /** Lowercase, single spaces, no trailing punctuation. */
 function questionKey(question: string) {
   return question.toLowerCase().replace(/\s+/g, " ").replace(/[?.!\s]+$/, "")
@@ -189,18 +207,43 @@ function crisisReply(question: string): Generated {
   };
 }
 
+/** `section` is null when a Student has not saved one, and absent for a Visitor. */
 async function generate(
   question: string,
   history: Turn[] = [],
   about: AboutUser | null = null,
   memories: Memory[] | null = null,
+  section?: string | null,
 ): Promise<Generated> {
   const personal = about !== null || (memories?.length ?? 0) > 0;
   // Answered without the model, so it works when Gemini is down.
   if (isCrisis(question)) return crisisReply(question);
 
+  // A Visitor has no section, so their exam questions are answered as usual.
+  let schedule: KnowledgeEntry[] | null = null;
+  if (section !== undefined && isExamScheduleQuestion(question)) {
+    const language = guessLanguage(question);
+    schedule = section ? await retrieveExamSchedule(section) : [];
+    if (schedule.length === 0) {
+      return {
+        answered: !section,
+        answer: section
+          ? SECTION_SCHEDULE_NOT_FOUND_REPLY[language]
+          : SECTION_REQUIRED_REPLY[language],
+        sources: [],
+        sourceIds: [],
+        kind: section ? "campus" : "clarify",
+        mood: section ? "concerned" : "neutral",
+        remember: [],
+        method: "llm",
+        retrievedIds: [],
+      };
+    }
+  }
+
   // Only first questions are cached: a follow-up depends on the conversation.
-  const key = history.length === 0 ? questionKey(question) : null;
+  // An exam schedule depends on the section, so it is not cached either.
+  const key = history.length === 0 && !schedule ? questionKey(question) : null;
   let version: string | null = null;
   if (key) {
     const { data: v } = await admin.rpc("knowledge_version");
@@ -235,7 +278,7 @@ async function generate(
     }
   }
 
-  const entries = await retrieve(question, history);
+  const entries = schedule ?? await retrieve(question, history);
   const body = await gemini(`${model}:generateContent`, {
     systemInstruction: { parts: [{ text: SYSTEM_PROMPT }] },
     contents: [{
@@ -374,8 +417,15 @@ async function answerStudent(
   earlierIds: string[],
   about: AboutUser | null,
   memories: Memory[] | null,
+  section: string | null | undefined,
 ) {
-  const reply = await generate(message.content, history, about, memories);
+  const reply = await generate(
+    message.content,
+    history,
+    about,
+    memories,
+    section,
+  );
   if (reply.remember.length > 0) {
     background(
       admin.rpc("save_student_memories", {
@@ -445,7 +495,7 @@ async function studentReply(req: Request, messageId: string) {
   );
 
   const { data: about, error: aboutError } = await asCaller
-    .from("student_details").select("nickname, about_me, memory_on")
+    .from("student_details").select("nickname, about_me, exam_section, memory_on")
     .maybeSingle();
   if (aboutError) console.error(aboutError);
 
@@ -475,6 +525,8 @@ async function studentReply(req: Request, messageId: string) {
           .map((m) => m.message_id),
         about?.nickname || about?.about_me ? about : null,
         memories,
+        // Unknown, not empty, when the details cannot be read.
+        aboutError ? undefined : about?.exam_section ?? null,
       );
       content = reply.answer;
       mood = reply.mood;
