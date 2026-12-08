@@ -3,6 +3,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:oassis_app/app_routes.dart';
 import 'package:oassis_app/main.dart';
 import 'package:oassis_app/models/conversation.dart';
+import 'package:oassis_app/models/response_feedback.dart';
 import 'package:oassis_app/services/auth_service.dart';
 import 'package:oassis_app/services/chat_service.dart';
 
@@ -22,6 +23,11 @@ class _EmptyChatService implements ChatService {
     String? beforeCursor,
     int pageSize = 30,
   }) async => const MessagePage(messages: [], nextOlderCursor: null);
+
+  @override
+  Future<Map<String, ResponseRating>> fetchRatings(
+    List<String> responseIds,
+  ) async => {};
 
   @override
   dynamic noSuchMethod(Invocation invocation) {

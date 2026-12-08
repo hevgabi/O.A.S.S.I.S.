@@ -66,7 +66,7 @@ Everything is optional. Admins cannot read it.
 | Operation | Call and params | Returns | Notes |
 |-----------|-----------------|---------|-------|
 | Get/create conversation | `rpc('get_or_create_my_conversation')` | `conversations` row | creates the one allowed conversation on first use |
-| Send message | `rpc('send_student_message', {p_content})` | the new `messages` row | content 1–4000 chars. Does **not** log the question; `chat-reply` does that after it knows the message is not personal. |
+| Send message | `rpc('send_student_message', {p_content})` | the new `messages` row | content 1–4000 chars. `PT429 rate_limited` after 20 messages in a minute. Does **not** log the question; `chat-reply` does that after it knows the message is not personal. |
 | Load history | `rpc('get_my_messages', {p_limit?, p_before_sent_at?, p_before_message_id?})` | list of `messages`, **newest first** | see pagination below |
 | Edit own message | `rpc('edit_my_message', {p_message_id, p_content})` | updated `messages` row (`edited_at` set) | Student messages only, not archived. OASSIS messages → `not_found` |
 | Delete (archive) own message | `rpc('archive_my_message', {p_message_id})` | `messages` row with `archived_at` set | soft delete; the message and the OASSIS reply right after it are hidden from history, not removed. The Admin log keeps its copy. Memories that came from the message are deleted |
@@ -143,7 +143,6 @@ Admins cannot read Student conversations or messages. Personal messages
 
 | Operation | Call | Returns / rules |
 |-----------|------|-----------------|
-| Log a question | `rpc('log_visitor_question', {p_question, p_answered})` | nothing. 1–2000 chars. Writes an `interaction_logs` row with `message_id = NULL`; if `p_answered` is `false` also writes an `unanswered_inquiries` row. Visitors get no conversation or profile |
 | Read knowledge | `get_published_knowledge` (above) | |
 
 ## Server-side only (`service_role`; e.g. an Edge Function)
@@ -153,6 +152,7 @@ Never call these from the Flutter app; the service-role key must stay on the ser
 | Operation | Call | Returns |
 |-----------|------|---------|
 | Save an OASSIS answer | `record_oassis_response(p_conversation_id, p_content)` | `messages` row (`sender_type = 'oassis'`); updates conversation/session activity |
+| Log a Visitor question | `log_visitor_question(p_question, p_answered)` | nothing. 1-2000 characters. Writes an `interaction_logs` row with `message_id = NULL` and, if `p_answered` is `false`, an `unanswered_inquiries` row. Only `chat-reply` calls it; the public key cannot (migration 26) |
 | Log a Student question | `log_student_question(p_message_id, p_answered, p_answer = null)` | nothing (idempotent). Writes the `interaction_logs` row with the answer Admins may see and, if `p_answered` is `false`, the unanswered inquiry. Never call it for a personal message (venting or a crisis): Admins must not see those |
 | Record the fallback | `record_unanswered_for_message(p_message_id)` | `inquiry_id` (idempotent); `not_found` unless it is a Student message |
 | Check an activation code | `activation_code_matches(p_email, p_code)` | boolean; ignores case and the dash; needs a `provisioned` or `active` Student and an unexpired code |

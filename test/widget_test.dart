@@ -115,12 +115,9 @@ void main() {
         rating: ResponseRating.up,
       );
       expect(feedback.rating, ResponseRating.up);
-      expect(
-        (await chat.fetchResponseFeedback(
-          responseMessageId: sent.last.id,
-        ))?.rating,
-        ResponseRating.up,
-      );
+      expect(await chat.fetchRatings([sent.last.id]), {
+        sent.last.id: ResponseRating.up,
+      });
 
       await chat.archiveStudentMessage(messageId: edited.id);
       final afterDelete = await chat.fetchMessages(

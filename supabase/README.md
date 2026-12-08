@@ -9,10 +9,10 @@ indexes, extra checks) is additive and listed under "Decisions".
 
 ```
 supabase/
-  migrations/      25 ordered SQL files (apply in filename order)
+  migrations/      26 ordered SQL files (apply in filename order)
   rollback/        rollback_all.sql (reverse order, dev only)
   seed.sql         development data for every role
-  tests/           access_checks.sql (284 PASS/FAIL checks, self-cleaning)
+  tests/           access_checks.sql (298 PASS/FAIL checks, self-cleaning)
   all_in_one_dev_setup.sql   generated: rollback + migrations + seed
 docs/backend_service_contracts.md   what other members call
 env.example.json                    variable names only (no secrets)
@@ -47,6 +47,7 @@ env.example.json                    variable names only (no secrets)
 | 23 | `..._exam_section.sql` | `student_details.exam_section` (optional, read only by that Student and the server); `save_my_details` takes it as an optional third argument |
 | 24 | `..._announcements.sql` | `announcements` (Admins only); `get_active_announcements` for everyone; `admin_end_announcement` |
 | 25 | `..._admin_summary.sql` | `admin_get_summary`: question totals, ratings, topics and answers marked Not helpful, for 1 to 366 days or all time |
+| 26 | `..._chat_limits.sql` | indexes on `message_id` in `interaction_logs` and `unanswered_inquiries`; `log_visitor_question` is server-only; `send_student_message` refuses more than 20 messages a minute (`PT429 rate_limited`) |
 
 ## Environment variable names (values never go in Git)
 
@@ -144,6 +145,9 @@ Student, Admin, Visitor, disabled and provisioned accounts.
   inside a rolled-back transaction and pass. Checking 10,000 rows took 0.3 s
   and importing 50 took 1 s. The full 194-check suite has not been rerun on a
   clean database.
+* **Migration 26 (2026-12-09):** the full suite, 298/298, passes on a clean local in-memory
+  Postgres, with the same clock problem on some runs. It includes checks that one active
+  Student cannot read or change the chat of another. Not applied to Oassis-1 yet.
 * **Migration 25 (2026-12-09):** the full suite, 284/284, passes on a clean local in-memory
   Postgres, except for the clock problem described under migrations 23 and 24. The Summary
   screen was tried in a browser against the local mock. Not applied to Oassis-1 yet.
@@ -181,9 +185,8 @@ Student, Admin, Visitor, disabled and provisioned accounts.
 * **OASSIS replies are server-side.** `record_oassis_response` and
   `record_unanswered_for_message` are `service_role` only. An Edge Function that
   calls them is **not** part of this branch.
-* **Visitor logging is unauthenticated** (`log_visitor_question` is granted to
-  `anon`) with length limits but **no rate limiting**. Add CAPTCHA or an Edge
-  Function proxy before production.
+* **Visitor questions** are logged only by `chat-reply`, which answers at most 20 a
+  minute for all Visitors together. One person who floods it can block the others.
 * **Profile provisioning and disabling** are done with the service role or the
   dashboard; the dictionary defines no Admin account-management operation.
 * **Context logs** have no scheduler. `build-logs` runs when an Admin opens Logs
@@ -218,6 +221,6 @@ Student, Admin, Visitor, disabled and provisioned accounts.
 | 10 | Seed data for each role | Done |
 | 11 | Least-privilege rules | Done (RLS + column grants) |
 | 12 | Service contracts | Done (`docs/backend_service_contracts.md`) |
-| 13 | Test queries | Done (284 checks) |
+| 13 | Test queries | Done (298 checks) |
 | 14 | Backend README | Done (this file) |
 | 15 | Clean-DB run with results | Verified on emulated Postgres; **run on the real dev project and report** |

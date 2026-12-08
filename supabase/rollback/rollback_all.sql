@@ -6,6 +6,8 @@
 -- Earlier prototype trigger on auth.users (safe if it does not exist)
 drop trigger if exists on_auth_user_created on auth.users;
 
+-- Migration 26 (chat limits; its indexes go with their tables)
+
 -- Migration 25 (Admin summary)
 drop function if exists public.admin_get_summary(integer);
 
