@@ -3,7 +3,9 @@ import 'dart:math';
 import 'package:flutter/material.dart' show DateTimeRange;
 import 'package:supabase_flutter/supabase_flutter.dart';
 
+import '../models/admin_summary.dart';
 import '../models/interaction_log.dart';
+import '../models/knowledge_entry.dart';
 import '../models/unanswered_inquiry.dart';
 import 'auth_service.dart';
 
@@ -187,6 +189,44 @@ class AdminService {
     await client.rpc(
       'admin_resolve_inquiry',
       params: {'p_inquiry_id': inquiryId, 'p_entry_id': entryId},
+    );
+  }
+
+  /// Totals for the Summary screen.
+  Future<AdminSummaryData> getSummary(SummaryRange range) async {
+    final client = _client;
+    if (client == null) {
+      return const AdminSummaryData(
+        campusQuestions: 3,
+        unansweredQuestions: 1,
+        helpfulRatings: 1,
+        notHelpfulRatings: 0,
+        topics: [AdminSummaryTopic(title: 'Enrollment', count: 1)],
+        notHelpfulAnswers: [],
+      );
+    }
+    final data =
+        await client.rpc('admin_get_summary', params: {'p_days': range.days})
+            as Map;
+    return AdminSummaryData(
+      campusQuestions: data['total_questions'] as int,
+      unansweredQuestions: data['unanswered_questions'] as int,
+      helpfulRatings: data['helpful_count'] as int,
+      notHelpfulRatings: data['not_helpful_count'] as int,
+      topics: [
+        for (final t in (data['top_topics'] as List).cast<Map>())
+          AdminSummaryTopic(
+            title: KnowledgeCategory.fromValue(t['category'] as String?).label,
+            count: t['count'] as int,
+          ),
+      ],
+      notHelpfulAnswers: [
+        for (final a in (data['not_helpful_answers'] as List).cast<Map>())
+          AdminSummaryFeedback(
+            question: a['question_text'] as String,
+            answer: a['answer_text'] as String?,
+          ),
+      ],
     );
   }
 

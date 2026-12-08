@@ -6,6 +6,9 @@
 -- Earlier prototype trigger on auth.users (safe if it does not exist)
 drop trigger if exists on_auth_user_created on auth.users;
 
+-- Migration 25 (Admin summary)
+drop function if exists public.admin_get_summary(integer);
+
 -- Migration 24 (announcements)
 drop function if exists public.admin_end_announcement(uuid);
 drop function if exists public.get_active_announcements();
