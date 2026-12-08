@@ -6,6 +6,7 @@ import '../services/chat_service.dart';
 import '../services/fox_setting.dart';
 import '../theme/app_colors.dart';
 import '../theme/ui_constants.dart';
+import '../widgets/campus_map_button.dart';
 import '../widgets/chat_header.dart';
 import '../widgets/chat_message_input.dart';
 import '../widgets/chat_welcome.dart';
@@ -205,6 +206,22 @@ class _VisitorChatScreenState extends State<VisitorChatScreen> {
                 ),
               ),
             ),
+            // Hidden while the keyboard is open, so the chat keeps its room.
+            if (MediaQuery.viewInsetsOf(context).bottom == 0)
+              Center(
+                child: ConstrainedBox(
+                  constraints: const BoxConstraints(
+                    maxWidth: UiConstants.maxChatWidth,
+                  ),
+                  child: const Align(
+                    alignment: Alignment.centerLeft,
+                    child: Padding(
+                      padding: EdgeInsets.fromLTRB(16, 0, 16, 4),
+                      child: CampusMapButton(),
+                    ),
+                  ),
+                ),
+              ),
             ChatMessageInput(
               controller: _inputController,
               onSend: _sendFromInput,
