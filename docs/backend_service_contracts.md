@@ -159,3 +159,102 @@ Never call these from the Flutter app; the service-role key must stay on the ser
 function finds an answer in `get_published_knowledge` → saves it with
 `record_oassis_response` (or, if none is found, saves a fallback reply), and calls
 `log_student_question` unless the message is personal → the app reloads with `get_my_messages`.
+
+## Proposed (not yet approved): Admin summary, announcements, follow-ups
+
+These are drafts for C1.4. Nothing here exists in the database yet.
+Names may change after Bonifacio, Robion and Carretero confirm them.
+Only the day boundaries use Philippine time (Asia/Manila). Timestamps in
+responses stay UTC ISO-8601, as in Conventions above.
+
+### Admin summary (used by Bonifacio)
+
+| Operation | Call | Who | Returns / rules |
+|-----------|------|-----|-----------------|
+| Summary for a date range | `rpc('admin_get_summary', {p_from, p_to})` | Admin | One JSON object: `total_questions`, `unanswered_questions`, `helpful_count`, `not_helpful_count`, `top_topics [{title, question_count}]` (up to 5), `rated_answers [{question_text, answer_text, rating}]` |
+
+* `p_from` and `p_to` are dates, both included. A day starts and ends at
+  00:00 Philippine time, not UTC.
+* `total_questions` counts logged campus questions (Students and Visitors).
+  Personal messages are never logged, so they are never counted.
+* `helpful_count` and `not_helpful_count` count ratings submitted in the range.
+  Ratings on replies the Student deleted are not counted.
+* `answer_text` appears in `rated_answers` only when it is already kept in the
+  Admin logs. Otherwise the row is left out, so personal text is never returned.
+* An empty range returns zeros and empty lists, not an error.
+* Errors: `42501` (`forbidden` for a Student or an inactive account,
+  `permission denied` for a Visitor); `22023 invalid_input` if a date is
+  missing, `p_from` is after `p_to`, or the range is longer than 366 days.
+
+### Announcements (used by Bonifacio for the form, Robion for the banner)
+
+New table `announcements`: `announcement_id, title, message, starts_at,
+ends_at, created_by_profile_id, created_at, updated_at`.
+
+* `title` 1 to 120 characters, `message` 1 to 1000, neither blank.
+* `ends_at` must be later than `starts_at`.
+* An announcement is **active** from `starts_at` (included) until `ends_at`
+  (not included).
+* Send `starts_at` and `ends_at` with a timezone, for example
+  `2026-12-10T08:00:00+08:00`.
+
+| Operation | Call | Who | Returns / rules |
+|-----------|------|-----|-----------------|
+| Read active announcements | `rpc('get_active_announcements')` | Visitor, Student, Admin | `announcement_id, title, message, starts_at, ends_at` of active ones only, newest first. The creator is never returned |
+| List all (scheduled, active, ended) | `from('announcements').select()` | Admin | all rows |
+| Create | `from('announcements').insert({'title','message','starts_at','ends_at'})` | Admin | the creator is set to the signed-in Admin automatically |
+| Edit | `from('announcements').update({...}).eq('announcement_id', id)` | Admin | only `title`, `message`, `starts_at`, `ends_at` are writable |
+| End now | `rpc('admin_end_announcement', {p_announcement_id})` | Admin | sets `ends_at` to the server time, so a wrong phone clock cannot end it early. `invalid_input` if it has not started yet (delete it instead); `not_found` if it does not exist or already ended |
+| Delete | `from('announcements').delete().eq('announcement_id', id)` | Admin | |
+
+* Row Level Security is on. Visitors and Students cannot read or write the
+  table directly. They use `get_active_announcements`.
+* Errors: `42501` for a non-Admin write, `22023` for blank text, text that is
+  too long, or `ends_at` not later than `starts_at`.
+* For Fritz: `chat-reply` can call `get_active_announcements()` with the
+  service key to answer questions about an active announcement.
+
+### Answer follow-ups (used by Carretero)
+
+New table `answer_followups`: `followup_id, inquiry_id (unique),
+student_profile_id, message_id, entry_id, created_at, read_at`.
+
+* A follow-up is created by the database when an unanswered Student question
+  is linked to an entry and that entry is **Published**. This includes the
+  questions inside a suggested topic.
+* It is created at two moments: when the inquiry is linked to an entry that is
+  already Published, and when a linked entry changes to Published later (an
+  answer saved as Draft first).
+* `inquiry_id` is unique, so publishing twice cannot create a second follow-up.
+* The follow-up points to the original question by `inquiry_id` and
+  `message_id`. It does not depend on message order.
+* No follow-up is created for a Visitor question (no `message_id`), a
+  dismissed question (resolved without an entry), a deleted message, or a
+  disabled account.
+
+| Operation | Call | Who | Returns / rules |
+|-----------|------|-----|-----------------|
+| My follow-ups | `rpc('get_my_followups', {p_limit?, p_before_created_at?, p_before_id?})` | active Student | `followup_id, question_text, entry_title, answer_text, created_at, read_at`, newest first. Only the Student's own questions. Follow-ups whose message was deleted are hidden |
+| Mark as read | `rpc('mark_followup_read', {p_followup_id})` | active Student | the updated row; `not_found` if it is not theirs |
+
+* Errors: `42501` (`forbidden` for an Admin or an inactive account,
+  `permission denied` for a Visitor); `P0002 not_found` for another Student's
+  follow-up.
+* The Student cannot read or write `answer_followups` directly.
+
+### To confirm before building
+
+* Bonifacio: is `top_topics` by context-log title OK? Does `unanswered_questions`
+  include ones an Admin already resolved? Should total_questions count
+  questions whose message the Student deleted? (The Admin log keeps its copy;
+  ratings of deleted replies are not counted.)
+* Bonifacio and Robion: are the limits OK (title 120, message 1000 characters)?
+* Robion: does the banner need anything besides title and message?
+* Carretero: is "read or unread" enough, or do you need a count of unread
+  follow-ups? If the entry is later unpublished, turned off, expired or
+  deleted, should the follow-up disappear or keep the old answer?
+* Fritz: approve the two new tables, and the rule that a follow-up uses the
+  Student's original question text.
+* Fritz: there is no direct link from an OASSIS reply to its logged question.
+  The summary would use the same "reply right after the question" rule as
+  chat-reply. Is that OK?
