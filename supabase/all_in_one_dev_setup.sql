@@ -13,6 +13,14 @@
 -- Earlier prototype trigger on auth.users (safe if it does not exist)
 drop trigger if exists on_auth_user_created on auth.users;
 
+-- Migration 24 (announcements)
+drop function if exists public.admin_end_announcement(uuid);
+drop function if exists public.get_active_announcements();
+drop table if exists public.announcements cascade;
+
+-- Migration 23 (exam section; the column goes with its table)
+drop function if exists public.save_my_details(text, text, text);
+
 -- Migration 22 (student memory and suggested topics; columns go with their tables)
 drop function if exists public.admin_resolve_topic(uuid, uuid);
 drop function if exists public.admin_get_topic_suggestions();
@@ -3228,6 +3236,162 @@ grant execute on function
   public.get_topic_candidates(),
   public.save_topic_suggestions(uuid[], jsonb)
 to service_role;
+
+-- ===== migrations/20261208000023_exam_section.sql =====
+-- Migration 23: an optional, private section for matching exam schedules.
+-- Only the Student and server can read student_details (migration 19 RLS).
+
+alter table public.student_details
+  add column exam_section varchar(80)
+  check (length(btrim(exam_section)) > 0);
+
+comment on column public.student_details.exam_section is
+  'Optional Student section. Used only by the server to select an official exam schedule.';
+
+-- The third argument has a default so installed older clients that still pass
+-- nickname and about-me continue to work while they are being updated.
+drop function public.save_my_details(text, text);
+create function public.save_my_details(
+  p_nickname text,
+  p_about_me text,
+  p_exam_section text default null
+)
+returns public.student_details
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+  v_pid      uuid := public.current_student_profile_id();
+  v_nickname text := nullif(btrim(regexp_replace(p_nickname, '\s+', ' ', 'g')), '');
+  v_about    text := nullif(btrim(p_about_me), '');
+  v_section  text := nullif(btrim(regexp_replace(p_exam_section, '\s+', ' ', 'g')), '');
+  v_details  public.student_details;
+begin
+  if v_pid is null then
+    raise exception 'forbidden' using errcode = '42501';
+  end if;
+  if length(v_nickname) > 40 or length(v_about) > 300
+     or length(v_section) > 80 then
+    raise exception 'invalid_input: nickname is up to 40 characters, about me up to 300 characters, section up to 80 characters'
+      using errcode = '22023';
+  end if;
+
+  insert into public.student_details as d
+    (profile_id, nickname, about_me, exam_section)
+  values (v_pid, v_nickname, v_about, v_section)
+  on conflict (profile_id) do update
+    set nickname = excluded.nickname,
+        about_me = excluded.about_me,
+        exam_section = excluded.exam_section,
+        updated_at = now()
+  returning d.* into v_details;
+  return v_details;
+end;
+$$;
+
+revoke all on function public.save_my_details(text, text, text)
+  from public, anon, authenticated;
+grant execute on function public.save_my_details(text, text, text)
+  to authenticated, service_role;
+
+-- ===== migrations/20261209000024_announcements.sql =====
+-- Migration 24: announcements
+-- An Admin posts them with a start and an end. Visitors and Students see only the
+-- active ones, through get_active_announcements(), never the table.
+
+create table public.announcements (
+  announcement_id       uuid          primary key default gen_random_uuid(),
+  created_by_profile_id uuid          not null default public.current_profile_id()
+                        references public.profiles (profile_id) on delete restrict,
+  title                 varchar(120)  not null check (length(btrim(title)) > 0),
+  message               varchar(1000) not null check (length(btrim(message)) > 0),
+  starts_at             timestamptz   not null,
+  ends_at               timestamptz   not null,
+  created_at            timestamptz   not null default now(),
+  updated_at            timestamptz   not null default now(),
+  constraint announcements_period_check check (ends_at > starts_at)
+);
+
+comment on table public.announcements is
+  'Campus announcements. Active from starts_at (included) until ends_at (not included).';
+
+create index announcements_ends_idx on public.announcements (ends_at);
+
+create trigger announcements_touch
+  before update on public.announcements
+  for each row execute function public.touch_updated_at();
+
+-- ---------- access: Admins only ----------
+revoke all on table public.announcements from anon, authenticated;
+grant select, delete on public.announcements to authenticated;
+grant insert (title, message, starts_at, ends_at) on public.announcements to authenticated;
+grant update (title, message, starts_at, ends_at) on public.announcements to authenticated;
+grant all on table public.announcements to service_role;
+alter table public.announcements enable row level security;
+
+create policy announcements_admin_select on public.announcements
+  for select to authenticated using (public.is_admin());
+create policy announcements_admin_insert on public.announcements
+  for insert to authenticated
+  with check (public.is_admin() and created_by_profile_id = public.current_profile_id());
+create policy announcements_admin_update on public.announcements
+  for update to authenticated
+  using (public.is_admin()) with check (public.is_admin());
+create policy announcements_admin_delete on public.announcements
+  for delete to authenticated using (public.is_admin());
+
+-- For everyone, signed in or not. Never returns who posted it.
+create function public.get_active_announcements()
+returns table (
+  announcement_id uuid, title varchar, message varchar,
+  starts_at timestamptz, ends_at timestamptz
+)
+language sql
+stable
+security definer
+set search_path = ''
+as $$
+  select a.announcement_id, a.title, a.message, a.starts_at, a.ends_at
+  from public.announcements a
+  where a.starts_at <= now() and a.ends_at > now()
+  order by a.starts_at desc, a.announcement_id
+  limit 20
+$$;
+
+-- Uses the server time, so a wrong clock on the Admin's device does not matter.
+create function public.admin_end_announcement(p_announcement_id uuid)
+returns public.announcements
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+  v_row public.announcements;
+begin
+  if not public.is_admin() then
+    raise exception 'forbidden' using errcode = '42501';
+  end if;
+  update public.announcements a
+  set ends_at = now()
+  where a.announcement_id = p_announcement_id
+    and a.starts_at < now() and a.ends_at > now()
+  returning a.* into v_row;
+  if v_row.announcement_id is null then
+    raise exception 'not_found: active announcement' using errcode = 'P0002';
+  end if;
+  return v_row;
+end;
+$$;
+
+revoke all on function
+  public.get_active_announcements(),
+  public.admin_end_announcement(uuid)
+from public, anon, authenticated;
+grant execute on function public.get_active_announcements()
+  to anon, authenticated, service_role;
+grant execute on function public.admin_end_announcement(uuid)
+  to authenticated, service_role;
 
 -- ===== seed.sql =====
 -- Development seed data. Safe to re-run (fixed IDs, ON CONFLICT DO NOTHING).

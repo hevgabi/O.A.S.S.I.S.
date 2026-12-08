@@ -94,6 +94,12 @@ content, sent_at, edited_at, archived_at`.
 |-----------|------|---------|
 | Published knowledge | `rpc('get_published_knowledge', {p_search?, p_limit?})` | `entry_id, title, content, category, office, updated_at`; **published, unexpired entries only** (`valid_until` null or today or later); `p_search` is a case-insensitive substring match on title/content; `p_limit` default 20, max 100 |
 
+## Announcements (Visitor, Student, Admin)
+
+| Operation | Call | Returns / rules |
+|-----------|------|-----------------|
+| Active announcements | `rpc('get_active_announcements')` | `announcement_id, title, message, starts_at, ends_at`, newest start first, up to 20. The start is included, the end is not. Never returns who posted it |
+
 ## Admin (role `admin`, active)
 
 | Operation | Call | Returns / rules |
@@ -123,6 +129,10 @@ content, sent_at, edited_at, archived_at`.
 | List students | `rpc('admin_list_students', {p_search?, p_limit?})` | `profile_id, email, account_status, activated_at, created_at, code_expires_at, student_id`; not-yet-activated first. `p_search` matches part of the email or student ID; `p_limit` default 100, max 200 |
 | Check a student list | `rpc('admin_check_students', {p_rows})` | changes nothing. `p_rows` is `[{student_id, email}]`, up to 10,000. Returns a JSON list in the same order: `student_id, email, status, note`. `status`: `new` or `no_code` (gets a code), `has_code` (importing replaces a code that works), `update` (only the student ID is saved), `active` or `duplicate` (nothing to do), `error` (see `note`) |
 | Import students | `rpc('admin_import_students', {p_rows})` | up to 50 rows per call. Returns the same list plus `code` and `expires_at` (7 days) for rows that get a code. Codes are shown only here. Rows with a problem are skipped. The app reads the CSV on the device and sends only the two fields |
+| List announcements | `from('announcements').select('announcement_id, title, message, starts_at, ends_at')` | scheduled, active and ended |
+| Post or edit an announcement | `from('announcements').insert({'title','message','starts_at','ends_at'})`, or `.update({...}).eq('announcement_id', id)` | only these four fields are writable; the creator is the signed-in Admin. Title 1-120 characters, message 1-1000. Send times in UTC. Blank text or an end that is not after the start gives `23514`; text that is too long gives `22001` |
+| End an announcement now | `rpc('admin_end_announcement', {p_announcement_id})` | the row, with `ends_at` set to the server time. `not_found` unless it is active |
+| Delete an announcement | `from('announcements').delete().eq('announcement_id', id)` | |
 
 Logs are **read-only audit data**: no Admin or Student can edit or delete them.
 Admins cannot read Student conversations or messages. Personal messages

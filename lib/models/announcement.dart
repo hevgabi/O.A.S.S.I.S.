@@ -3,14 +3,14 @@
 class Announcement {
   const Announcement({
     required this.id,
+    required this.title,
     required this.message,
     required this.startsAt,
     required this.endsAt,
-    this.title,
   });
 
   final String id;
-  final String? title;
+  final String title;
   final String message;
   final DateTime startsAt;
   final DateTime endsAt;

@@ -9,7 +9,7 @@ final DateTime _now = DateTime(2026, 12, 10, 12);
 Announcement _announcement(
   String id,
   String message, {
-  String? title,
+  String title = 'Title',
   Duration starts = const Duration(hours: -1),
   Duration ends = const Duration(hours: 1),
 }) => Announcement(

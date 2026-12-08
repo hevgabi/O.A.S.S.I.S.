@@ -6,6 +6,7 @@ import '../services/chat_service.dart';
 import '../services/fox_setting.dart';
 import '../theme/app_colors.dart';
 import '../theme/ui_constants.dart';
+import '../widgets/announcement_banner.dart';
 import '../widgets/campus_map_button.dart';
 import '../widgets/chat_header.dart';
 import '../widgets/chat_message_input.dart';
@@ -184,6 +185,7 @@ class _VisitorChatScreenState extends State<VisitorChatScreen> {
                 child: const Text('Back to sign in'),
               ),
             ),
+            const AnnouncementBanner(),
             Expanded(
               child: Align(
                 alignment: Alignment.topCenter,
