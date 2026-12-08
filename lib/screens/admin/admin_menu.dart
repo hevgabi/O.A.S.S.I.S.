@@ -1,6 +1,8 @@
 import 'package:flutter/material.dart';
 
 import '../../widgets/app_menu.dart';
+import 'announcements_screen.dart';
+import 'summary_screen.dart';
 import 'documents_screen.dart';
 import 'student_import_screen.dart';
 
@@ -22,6 +24,16 @@ class AdminMenu extends StatelessWidget {
   Widget build(BuildContext context) => AppMenu(
     title: 'Admin',
     items: [
+      (
+        icon: Icons.campaign_outlined,
+        label: 'Announcements',
+        onTap: () => _open(context, const AnnouncementsScreen()),
+      ),
+      (
+        icon: Icons.insights_outlined,
+        label: 'Summary',
+        onTap: () => _open(context, const AdminSummaryScreen()),
+      ),
       (
         icon: Icons.upload_file_outlined,
         label: 'Official files',
