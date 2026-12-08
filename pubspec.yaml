@@ -65,6 +65,7 @@ flutter:
   assets:
     - assets/logo/
     - assets/mascot/
+    - assets/maps/
 
   # Plus Jakarta Sans (SIL OFL 1.1, see assets/fonts/PlusJakartaSans-OFL.txt).
   # One variable font file covers weights 200-800.
