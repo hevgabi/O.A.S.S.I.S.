@@ -145,16 +145,19 @@ Student, Admin, Visitor, disabled and provisioned accounts.
   inside a rolled-back transaction and pass. Checking 10,000 rows took 0.3 s
   and importing 50 took 1 s. The full 194-check suite has not been rerun on a
   clean database.
+* **Applied to Oassis-1 (2026-12-09):** migrations 23 to 26 in one transaction, after a rolled-back
+  rehearsal, then `chat-reply` version 19. Message and student detail counts did not change.
+  Visitor chat answers. The suite was not run there, and Student exam lookup still needs a live try.
 * **Migration 26 (2026-12-09):** the full suite, 298/298, passes on a clean local in-memory
   Postgres, with the same clock problem on some runs. It includes checks that one active
-  Student cannot read or change the chat of another. Not applied to Oassis-1 yet.
+  Student cannot read or change the chat of another.
 * **Migration 25 (2026-12-09):** the full suite, 284/284, passes on a clean local in-memory
   Postgres, except for the clock problem described under migrations 23 and 24. The Summary
-  screen was tried in a browser against the local mock. Not applied to Oassis-1 yet.
+  screen was tried in a browser against the local mock.
 * **Migrations 23 and 24 (2026-12-09):** the full suite, 270/270, passes on a clean local
   in-memory Postgres (setup run twice, rollback included). Posting, the banner in Visitor
   and Student chat, and End now were tried in a browser against a local mock that runs this
-  SQL. Neither migration is applied to Oassis-1 yet.
+  SQL.
   On some runs `memory: only the 20 newest are kept` (migration 22) fails with 19 rows:
   the in-memory clock has only millisecond steps, so saved times tie. Run it again.
 * **Migration 22 (2026-12-08):** the full suite, 241/241, passes on a clean local
