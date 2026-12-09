@@ -12,6 +12,7 @@ import { createClient } from "npm:@supabase/supabase-js@2";
 import { Buffer } from "node:buffer";
 import mammoth from "npm:mammoth@1";
 import { PDFDocument } from "npm:pdf-lib@1";
+import { fetchGemini } from "../_shared/retry.ts";
 import {
   decodeText,
   EXTRACT_PROMPT,
@@ -144,8 +145,9 @@ async function fileParts(bytes: Uint8Array, type: string) {
   return parts;
 }
 
+// Runs in the background, so a retry can wait out a per-minute quota.
 async function extract(parts: unknown[]) {
-  const res = await fetch(
+  const res = await fetchGemini(
     `${GEMINI}/v1beta/models/${model}:generateContent`,
     {
       method: "POST",
@@ -164,8 +166,8 @@ async function extract(parts: unknown[]) {
         },
       }),
     },
+    30_000,
   );
-  if (!res.ok) throw new Error(`Gemini ${res.status}: ${await res.text()}`);
   const body = await res.json();
   const text = (body.candidates?.[0]?.content?.parts ?? [])
     .map((part: { text?: string }) => part.text ?? "")

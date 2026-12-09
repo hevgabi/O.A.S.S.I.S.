@@ -13,6 +13,7 @@
 // saved for the owner of the message. Visitors have none.
 // Secrets: GEMINI_API_KEY (required), GEMINI_MODEL (optional).
 import { createClient } from "npm:@supabase/supabase-js@2";
+import { fetchGemini } from "../_shared/retry.ts";
 import {
   type AboutUser,
   adminCopy,
@@ -94,16 +95,16 @@ type Generated = {
   outputTokens?: number;
 };
 
+// A Student is waiting, so a retry waits at most 4 s.
 async function gemini(path: string, body: unknown) {
-  const res = await fetch(`${GEMINI}/${path}`, {
+  const res = await fetchGemini(`${GEMINI}/${path}`, {
     method: "POST",
     headers: {
       "Content-Type": "application/json",
       "x-goog-api-key": Deno.env.get("GEMINI_API_KEY")!,
     },
     body: JSON.stringify(body),
-  });
-  if (!res.ok) throw new Error(`Gemini ${res.status}: ${await res.text()}`);
+  }, 4000);
   return await res.json();
 }
 
@@ -119,10 +120,14 @@ async function embed(texts: string[], taskType: string): Promise<number[][]> {
   return body.embeddings.map((e: { values: number[] }) => e.values);
 }
 
-/** Embeds published entries that are new or edited since their last embedding. */
+/**
+ * Embeds published entries that are new or edited since their last embedding.
+ * Each entry counts against the free tier's 100 embeddings a minute, so a
+ * chat embeds at most 20; the rest wait for later chats.
+ */
 async function refreshEmbeddings() {
   const { data, error } = await admin.rpc("entries_needing_embedding", {
-    p_limit: 50,
+    p_limit: 20,
   });
   if (error) throw error;
   const stale = data as KnowledgeEntry[];
