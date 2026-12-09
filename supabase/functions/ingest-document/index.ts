@@ -196,8 +196,9 @@ async function readNextPart(documentId: string) {
         const pages = (await PDFDocument.load(bytes, { ignoreEncryption: true }))
           .getPageCount();
         total = Math.max(1, Math.ceil(pages / PAGES_PER_PART));
-        geminiFile = await uploadToGemini(bytes);
       }
+      // A retry starts without the Gemini copy, which a failure deletes.
+      geminiFile ??= await uploadToGemini(bytes);
       const from = part * PAGES_PER_PART + 1;
       parts = [
         { fileData: { mimeType: PDF, fileUri: `${GEMINI}/v1beta/${geminiFile}` } },
@@ -263,7 +264,7 @@ async function readNextPart(documentId: string) {
       status: "failed",
       error_message: e instanceof FileError
         ? e.message
-        : "OASSIS could not finish reading this file. Delete it and try again.",
+        : "OASSIS could not finish reading this file. Tap Retry.",
       processed_at: new Date().toISOString(),
     }).eq("document_id", documentId);
   }
@@ -291,6 +292,29 @@ Deno.serve(async (req) => {
 
   const adminId = await callerAdminId(req);
   if (!adminId) return json({ error: "forbidden" }, 403);
+
+  // Retry a failed file from the part where it stopped. Entries already made
+  // from earlier parts are kept.
+  if (typeof body.retry_document_id === "string") {
+    const { data: retried, error } = await admin.from("knowledge_documents")
+      .update({
+        status: "processing",
+        error_message: null,
+        processed_at: null,
+        gemini_file: null,
+      })
+      .eq("document_id", body.retry_document_id)
+      .eq("status", "failed")
+      .select()
+      .maybeSingle();
+    if (error) {
+      console.error(error);
+      return json({ error: "save_failed" }, 500);
+    }
+    if (!retried) return json({ error: "not_found" }, 404);
+    EdgeRuntime.waitUntil(readNextPart(retried.document_id));
+    return json({ document: retried });
+  }
 
   const fileName = typeof body.file_name === "string"
     ? body.file_name.trim().slice(0, 255)

@@ -86,6 +86,18 @@ class _DocumentsScreenState extends State<DocumentsScreen> {
     }
   }
 
+  Future<void> _retry(KnowledgeDocument document) async {
+    final messenger = ScaffoldMessenger.of(context);
+    try {
+      await _service.retryDocument(document.id);
+    } catch (_) {
+      messenger.showSnackBar(
+        const SnackBar(content: Text('Could not retry the file. Try again.')),
+      );
+    }
+    await _load();
+  }
+
   Future<void> _delete(KnowledgeDocument document) async {
     final confirmed = await showDialog<bool>(
       context: context,
@@ -238,10 +250,21 @@ class _DocumentsScreenState extends State<DocumentsScreen> {
         ),
         trailing: document.status == 'processing'
             ? null
-            : IconButton(
-                tooltip: 'Delete file',
-                icon: const Icon(Icons.delete_outline),
-                onPressed: () => _delete(document),
+            : Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  if (document.status == 'failed')
+                    IconButton(
+                      tooltip: 'Retry',
+                      icon: const Icon(Icons.refresh),
+                      onPressed: () => _retry(document),
+                    ),
+                  IconButton(
+                    tooltip: 'Delete file',
+                    icon: const Icon(Icons.delete_outline),
+                    onPressed: () => _delete(document),
+                  ),
+                ],
               ),
       ),
     );

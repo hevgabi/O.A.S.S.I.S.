@@ -122,6 +122,8 @@ void main() {
     final documents = await service.getDocuments();
     expect(documents.single.fileName, 'Handbook.pdf');
     expect(documents.single.status, 'ready');
+    await service.retryDocument(documents.single.id);
+    expect((await service.getDocuments()).single.status, 'ready');
     await service.deleteDocument(documents.single.id);
     expect(await service.getDocuments(), isEmpty);
   });

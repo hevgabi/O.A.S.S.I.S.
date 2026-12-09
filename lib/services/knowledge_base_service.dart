@@ -354,6 +354,31 @@ class KnowledgeBaseService {
     );
   }
 
+  /// Reads a failed file again from the part where it stopped.
+  Future<void> retryDocument(String id) async {
+    final client = _client;
+    if (client == null) {
+      final i = _documents.indexWhere((d) => d.id == id);
+      if (i < 0) return;
+      final d = _documents[i];
+      _documents[i] = (
+        id: d.id,
+        fileName: d.fileName,
+        status: 'ready',
+        entryCount: d.entryCount,
+        error: null,
+        uploadedAt: d.uploadedAt,
+        partsDone: d.partsDone,
+        totalParts: d.totalParts,
+      );
+      return;
+    }
+    await client.functions.invoke(
+      'ingest-document',
+      body: {'retry_document_id': id},
+    );
+  }
+
   /// Deletes the file record, every entry made from it, and the stored file.
   Future<void> deleteDocument(String id) async {
     final client = _client;
